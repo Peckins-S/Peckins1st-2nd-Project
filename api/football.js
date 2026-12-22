@@ -11,24 +11,71 @@ function getAllowedUrl(value) {
   }
   if (url.username || url.password) return null;
 
+  const scope = "(?:all|[a-z]{2,6}\\.[a-z0-9._-]+)";
+  const espnPath = new RegExp(
+    `^\\/apis\\/(?:site\\/v2|v2)\\/sports\\/soccer\\/(?:all\\/(?:scoreboard|summary)|[a-z]{2,6}\\.[a-z0-9._-]+\\/(?:standings|statistics)|${scope}\\/(?:teams\\/\\d+(?:\\/(?:roster|schedule|statistics))?|news|transactions))$`,
+    "i"
+  );
   const isEspn = ["site.api.espn.com", "site.web.api.espn.com"].includes(url.hostname)
-    && /^\/apis\/(?:site\/v2|v2)\/sports\/soccer\/(?:all\/(?:scoreboard|summary)|[a-z]{3}\.[a-z0-9._-]+\/(?:standings|statistics))$/i.test(url.pathname);
+    && espnPath.test(url.pathname);
   const isOpenLiga = url.hostname === "api.openligadb.de"
     && (/^\/getavailableleagues\/\d{4}$/.test(url.pathname)
       || /^\/getmatchdata\/[a-z0-9_-]+\/\d{4}$/i.test(url.pathname));
   if (url.protocol !== "https:" || (!isEspn && !isOpenLiga)) return null;
 
-  if (/\/scoreboard$/.test(url.pathname)
-    && !/^\d{8}$/.test(url.searchParams.get("dates") || "")) return null;
-  if (/\/summary$/.test(url.pathname)
-    && !/^\d+$/.test(url.searchParams.get("event") || "")) return null;
+  if (/\/scoreboard$/.test(url.pathname)) {
+    if (!/^\d{8}$/.test(url.searchParams.get("dates") || "")) return null;
+    for (const [key, val] of url.searchParams) {
+      if (key === "dates") continue;
+      if (key !== "limit" || !/^\d{1,4}$/.test(val)) return null;
+    }
+  }
+  if (/\/summary$/.test(url.pathname)) {
+    if (!/^\d+$/.test(url.searchParams.get("event") || "")) return null;
+    for (const [key] of url.searchParams) {
+      if (key !== "event") return null;
+    }
+  }
   if (url.pathname.endsWith("/standings")) {
-    for (const [key, value] of url.searchParams) {
-      if (!["region", "lang", "contentorigin"].includes(key)
-        || !/^[a-z0-9_-]{1,20}$/i.test(value)) return null;
+    for (const [key, val] of url.searchParams) {
+      if (key === "season") {
+        if (!/^\d{4}$/.test(val)) return null;
+      } else if (!["region", "lang", "contentorigin"].includes(key)
+        || !/^[a-z0-9_-]{1,20}$/i.test(val)) {
+        return null;
+      }
     }
   }
   if (url.pathname.endsWith("/statistics") && url.search) return null;
+  if (/\/teams\/\d+$/.test(url.pathname) && url.search) return null;
+  if (/\/teams\/\d+\/roster$/.test(url.pathname) && url.search) return null;
+  if (/\/teams\/\d+\/schedule$/.test(url.pathname)) {
+    for (const [key, val] of url.searchParams) {
+      if (key === "fixture") {
+        if (val !== "true") return null;
+      } else if (key === "season") {
+        if (!/^\d{4}$/.test(val)) return null;
+      } else {
+        return null;
+      }
+    }
+  }
+  if (/\/news$/.test(url.pathname)) {
+    if (!/^\d+$/.test(url.searchParams.get("team") || "")) return null;
+    for (const [key, val] of url.searchParams) {
+      if (key === "team") continue;
+      if (key === "limit" && /^\d{1,3}$/.test(val)) continue;
+      return null;
+    }
+  }
+  if (/\/transactions$/.test(url.pathname)) {
+    for (const [key, val] of url.searchParams) {
+      if (key === "season" && /^\d{4}$/.test(val)) continue;
+      if (key === "team" && /^\d+$/.test(val)) continue;
+      if (key === "limit" && /^\d{1,3}$/.test(val)) continue;
+      return null;
+    }
+  }
   if (/^\/getavailableleagues\//.test(url.pathname) && url.search) return null;
   if (/^\/getmatchdata\//.test(url.pathname) && url.search) return null;
   return url;
@@ -38,6 +85,8 @@ function cacheDuration(url) {
   if (url.pathname.endsWith("/scoreboard")) return 45;
   if (/^\/getmatchdata\//.test(url.pathname)) return 60;
   if (/^\/getavailableleagues\//.test(url.pathname)) return 3600;
+  if (url.pathname.endsWith("/standings") && url.searchParams.has("season")) return 600;
+  if (url.pathname.endsWith("/roster") || url.pathname.endsWith("/transactions")) return 600;
   return 300;
 }
 

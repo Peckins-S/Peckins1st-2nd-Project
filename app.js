@@ -275,6 +275,13 @@ const state = {
   lineupsLoading: false,
   lineupsError: "",
   lineupsRequest: 0,
+  teamDetail: null,
+  teamTab: "overview",
+  teamCache: new Map(),
+  teamFixtureFilter: "all",
+  teamSquadQuery: "",
+  teamStatsSort: "goals",
+  teamRequest: 0,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -321,6 +328,10 @@ const elements = {
   detailView: document.querySelector("#match-detail-view"),
   detailContent: document.querySelector("#match-detail-content"),
   detailUpdated: document.querySelector("#detail-updated"),
+  teamDetailView: document.querySelector("#team-detail-view"),
+  teamDetailContent: document.querySelector("#team-detail-content"),
+  teamDetailUpdated: document.querySelector("#team-detail-updated"),
+  teamDetailBack: document.querySelector("#team-detail-back"),
   siteAnnouncement: document.querySelector("#site-announcement"),
   topAdvert: document.querySelector("#top-advert"),
   popupAdvert: document.querySelector("#popup-advert")
@@ -1100,8 +1111,12 @@ function mapStanding(entry, index) {
     wins: statValue(entry, ["wins"]),
     draws: statValue(entry, ["ties", "draws"]),
     losses: statValue(entry, ["losses"]),
+    goalsFor: statValue(entry, ["pointsFor", "goalsFor"]),
+    goalsAgainst: statValue(entry, ["pointsAgainst", "goalsAgainst"]),
     goalDifference: statValue(entry, ["pointDifferential", "goalDifference"]),
-    points: statValue(entry, ["points"])
+    points: statValue(entry, ["points"]),
+    standingNote: entry.note && (entry.note.description || entry.note.name) || "",
+    standingColor: entry.note && entry.note.color || ""
   };
 }
 
@@ -2522,7 +2537,7 @@ async function renderLiveStandings() {
               <tr>
                 <td><strong>${t.simRank}</strong></td>
                 <td>${shiftHtml}</td>
-                <td><span class="table-club">${clubBadge(t, "club-badge--table")}<span>${escapeHtml(t.team)}</span></span></td>
+                <td><button class="table-club-button" type="button" data-open-team="${escapeHtml(t.teamId || "")}" data-team-name="${escapeHtml(t.team)}" data-league-id="${escapeHtml(league.id)}" title="Open ${escapeHtml(t.team)} hub">${clubBadge(t, "club-badge--table")}<span>${escapeHtml(t.team)}</span></button></td>
                 <td>${t.simPlayed}</td>
                 <td>${t.simGD >= 0 ? `+${t.simGD}` : t.simGD}</td>
                 <td><strong>${t.simPoints}</strong></td>
@@ -2640,7 +2655,7 @@ function renderStandings() {
       <div class="table-scroll"><table class="standings-table">
         <thead><tr><th>Pos</th><th>Team</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr></thead>
         <tbody>${state.standings.get(league.id).map((team) => `
-          <tr><td>${escapeHtml(team.rank)}</td><td><span class="table-club">${clubBadge(team, "club-badge--table")}<span>${escapeHtml(team.team)}</span></span></td><td>${escapeHtml(team.played)}</td><td>${escapeHtml(team.wins)}</td><td>${escapeHtml(team.draws)}</td><td>${escapeHtml(team.losses)}</td><td>${escapeHtml(team.goalDifference)}</td><td><strong>${escapeHtml(team.points)}</strong></td></tr>
+          <tr><td>${escapeHtml(team.rank)}</td><td><button class="table-club-button" type="button" data-open-team="${escapeHtml(team.teamId || "")}" data-team-name="${escapeHtml(team.team)}" data-league-id="${escapeHtml(league.id)}" title="Open ${escapeHtml(team.team)} hub">${clubBadge(team, "club-badge--table")}<span>${escapeHtml(team.team)}</span></button></td><td>${escapeHtml(team.played)}</td><td>${escapeHtml(team.wins)}</td><td>${escapeHtml(team.draws)}</td><td>${escapeHtml(team.losses)}</td><td>${escapeHtml(team.goalDifference)}</td><td><strong>${escapeHtml(team.points)}</strong></td></tr>
         `).join("")}</tbody>
       </table></div>
     </section>
@@ -2865,17 +2880,1232 @@ function renderLineupsPage() {
   elements.lineupsPageContent.innerHTML = `${fallbackBanner}${renderLineups(cachedSummary, activeMatch)}`;
 }
 
+const TEAM_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "table", label: "Table" },
+  { id: "fixtures", label: "Fixtures" },
+  { id: "squad", label: "Squad" },
+  { id: "player-stats", label: "Player stats" },
+  { id: "team-stats", label: "Team stats" },
+  { id: "transfers", label: "Transfers" },
+  { id: "history", label: "History" },
+  { id: "news", label: "News" }
+];
+
+function teamRecordStatValue(recordItem, names, fallback = 0) {
+  if (!recordItem || !Array.isArray(recordItem.stats)) return fallback;
+  const found = recordItem.stats.find((s) => names.includes(s.name));
+  if (!found) return fallback;
+  const raw = found.value ?? found.displayValue;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : (raw ?? fallback);
+}
+
+function parseAthleteSeasonStats(athlete) {
+  const categories = (athlete.statistics && athlete.statistics.splits && athlete.statistics.splits.categories) || [];
+  const statsMap = {};
+  for (const cat of categories) {
+    for (const s of (cat.stats || [])) {
+      const key = s.name || s.abbreviation;
+      const num = Number.parseFloat(s.value ?? s.displayValue);
+      if (key && Number.isFinite(num)) statsMap[key] = num;
+    }
+  }
+  const flagUrl = safeEspnUrl(athlete.flag && athlete.flag.href, ["espncdn.com", "akamaized.net"]);
+  const posObj = athlete.position || {};
+  const abbr = String(posObj.abbreviation || "").toUpperCase();
+  const posName = String(posObj.displayName || posObj.name || "");
+  let group = "Midfielders";
+  if (abbr === "G" || abbr === "GK" || /goalkeeper/i.test(posName)) group = "Goalkeepers";
+  else if (/^(D|DF|CD|CB|LB|RB|LWB|RWB|SW)/.test(abbr) || /defender|back/i.test(posName)) group = "Defenders";
+  else if (/^(F|FW|ST|CF|LW|RW|LF|RF|SS)/.test(abbr) || /forward|striker|winger/i.test(posName)) group = "Forwards";
+
+  return {
+    id: String(athlete.id || athlete.uid || ""),
+    name: athlete.displayName || athlete.fullName || athlete.name || "Player",
+    shortName: athlete.shortName || shortenPlayerName(athlete.displayName || athlete.name || "Player"),
+    jersey: athlete.jersey || "",
+    age: Number.isFinite(Number(athlete.age)) ? Number(athlete.age) : null,
+    height: athlete.displayHeight || "",
+    weight: athlete.displayWeight || "",
+    citizenship: athlete.citizenship || (athlete.citizenshipCountry && athlete.citizenshipCountry.alternateName) || "",
+    flagUrl,
+    position: posName || abbr || "Squad",
+    positionAbbr: abbr,
+    group,
+    appearances: statsMap.appearances || 0,
+    subIns: statsMap.subIns || 0,
+    goals: statsMap.totalGoals || 0,
+    assists: statsMap.goalAssists || 0,
+    shots: statsMap.totalShots || 0,
+    sot: statsMap.shotsOnTarget || 0,
+    saves: statsMap.saves || 0,
+    goalsConceded: statsMap.goalsConceded || 0,
+    foulsCommitted: statsMap.foulsCommitted || 0,
+    foulsSuffered: statsMap.foulsSuffered || 0,
+    yellowCards: statsMap.yellowCards || 0,
+    redCards: statsMap.redCards || 0,
+    offsides: statsMap.offsides || 0,
+    ownGoals: statsMap.ownGoals || 0,
+    statsMap
+  };
+}
+
+function normalizeTeamScheduleEvent(event, teamId) {
+  const competition = (event.competitions && event.competitions[0]) || {};
+  const competitors = competition.competitors || [];
+  const home = competitors.find((c) => c.homeAway === "home") || competitors[0] || {};
+  const away = competitors.find((c) => c.homeAway === "away") || competitors[1] || {};
+  const statusObj = (competition.status && competition.status.type) || (event.status && event.status.type) || {};
+  const evState = statusObj.state || "pre";
+  const readScore = (comp) => {
+    if (!comp || comp.score === undefined || comp.score === null) return undefined;
+    if (typeof comp.score === "object") return comp.score.displayValue ?? comp.score.value;
+    return String(comp.score);
+  };
+  const homeScore = readScore(home);
+  const awayScore = readScore(away);
+  const isHome = String(home.team && home.team.id) === String(teamId);
+  const teamScore = isHome ? homeScore : awayScore;
+  const oppScore = isHome ? awayScore : homeScore;
+  const opponent = isHome ? (away.team || {}) : (home.team || {});
+  let result = "";
+  if (evState === "post" && teamScore !== undefined && oppScore !== undefined) {
+    const ts = Number(teamScore);
+    const os = Number(oppScore);
+    if (Number.isFinite(ts) && Number.isFinite(os)) {
+      result = ts > os ? "W" : ts < os ? "L" : "D";
+    }
+  }
+  const evLeague = event.league || competition.league || {};
+  const leagueInfo = {
+    id: evLeague.slug || (evLeague.id ? `espn-${evLeague.id}` : "other"),
+    espnId: String(evLeague.id || ""),
+    apiSlug: evLeague.slug || "",
+    name: evLeague.name || evLeague.shortName || "Football",
+    country: evLeague.abbreviation || "",
+    mark: (evLeague.shortName || evLeague.abbreviation || "FB").slice(0, 4).toUpperCase()
+  };
+  return {
+    id: String(event.id),
+    date: event.date,
+    state: evState,
+    status: statusObj.shortDetail || statusObj.detail || (evState === "post" ? "FT" : ""),
+    league: leagueInfo,
+    home: home.team || {},
+    away: away.team || {},
+    homeScore,
+    awayScore,
+    isHome,
+    opponent,
+    teamScore,
+    oppScore,
+    result
+  };
+}
+
+function getMergedTeamEvents(entry, teamId) {
+  const map = new Map();
+  for (const ev of [...(entry.results || []), ...(entry.fixtures || [])]) {
+    if (!ev || !ev.id) continue;
+    const norm = normalizeTeamScheduleEvent(ev, teamId);
+    map.set(norm.id, norm);
+  }
+  return [...map.values()].sort((a, b) => Date.parse(a.date || 0) - Date.parse(b.date || 0));
+}
+
+function getTeamCacheEntry(apiSlug, teamId) {
+  const key = `${apiSlug}:${teamId}`;
+  if (!state.teamCache.has(key)) {
+    state.teamCache.set(key, {
+      key,
+      team: null,
+      roster: null,
+      results: [],
+      fixtures: [],
+      news: [],
+      transfersBySeason: new Map(),
+      transfersSeason: null,
+      history: null,
+      loadingCore: false,
+      loadingTransfers: false,
+      loadingHistory: false,
+      error: ""
+    });
+  }
+  return state.teamCache.get(key);
+}
+
+function findLeagueById(leagueId) {
+  return state.competitions.find((c) => c.id === leagueId || c.espnId === leagueId)
+    || leagues.find((c) => c.id === leagueId || c.espnId === leagueId)
+    || internationalCompetitions.find((c) => c.id === leagueId || c.espnId === leagueId)
+    || null;
+}
+
+async function openTeamHub({ teamId, teamName, leagueId, tab = "overview", teamLogos = [], teamLogo = "" }) {
+  if (!teamId) return;
+  const league = findLeagueById(leagueId) || { id: leagueId || "eng.1", name: "Football", apiSlug: /^[a-z]{3}\.[a-z0-9._-]+$/i.test(leagueId || "") ? leagueId : "eng.1" };
+  let apiSlug = league.apiSlug || (/^[a-z]{3}\.[a-z0-9._-]+$/i.test(league.id) ? league.id : "");
+  if (!apiSlug) {
+    try {
+      apiSlug = await resolveCompetitionApiSlug(league);
+    } catch {
+      apiSlug = "eng.1";
+    }
+  }
+  // Ensure team logo metadata is pulled from standings cache if missing
+  if (!teamLogo && !teamLogos.length && state.standings.has(league.id)) {
+    const row = state.standings.get(league.id).find((r) => String(r.teamId) === String(teamId));
+    if (row) {
+      teamLogos = row.teamLogos || [];
+      teamLogo = row.teamLogo || "";
+      if (!teamName) teamName = row.team;
+    }
+  }
+  const returnPage = state.page || "standings";
+  state.detailMatchId = null;
+  state.detailRequest += 1;
+  state.teamDetail = {
+    teamId: String(teamId),
+    teamName: teamName || "Club",
+    leagueId: league.id,
+    apiSlug,
+    leagueName: league.name || apiSlug,
+    teamLogos,
+    teamLogo,
+    returnPage
+  };
+  state.teamTab = TEAM_TABS.some((t) => t.id === tab) ? tab : "overview";
+  state.teamFixtureFilter = "all";
+  state.teamSquadQuery = "";
+  const hashTab = state.teamTab === "overview" ? "" : `/${state.teamTab}`;
+  history.replaceState(null, "", `#team/${encodeURIComponent(league.id)}/${encodeURIComponent(teamId)}${hashTab}`);
+  if (elements.teamDetailBack) {
+    elements.teamDetailBack.textContent = `← Back to ${returnPage === "standings" ? "standings" : returnPage}`;
+  }
+
+  const entry = getTeamCacheEntry(apiSlug, String(teamId));
+  renderPage();
+
+  if (!entry.team && !entry.loadingCore) {
+    await loadTeamCoreData(state.teamDetail, entry, league);
+  } else if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
+    await loadTeamTransfers(state.teamDetail, entry);
+  } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
+    await loadTeamHistory(state.teamDetail, entry);
+  }
+}
+
+async function loadTeamCoreData(detail, entry, league) {
+  entry.loadingCore = true;
+  entry.error = "";
+  const reqId = ++state.teamRequest;
+  renderTeamDetail();
+  const { apiSlug, teamId } = detail;
+  try {
+    const requests = [
+      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/teams/${encodeURIComponent(teamId)}`),
+      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/teams/${encodeURIComponent(teamId)}/roster`),
+      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(teamId)}/schedule`),
+      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(teamId)}/schedule?fixture=true`),
+      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/news?team=${encodeURIComponent(teamId)}&limit=20`)
+    ];
+    if (!state.standings.has(detail.leagueId) && league) {
+      requests.push(fetchStandingsForLeague(league));
+    }
+    const [teamRes, rosterRes, resultsRes, fixturesRes, newsRes] = await Promise.allSettled(requests);
+    if (reqId !== state.teamRequest) return;
+
+    if (teamRes.status === "fulfilled" && teamRes.value && teamRes.value.team) {
+      entry.team = teamRes.value.team;
+      detail.teamName = entry.team.displayName || entry.team.name || detail.teamName;
+      if (!detail.teamLogos.length && Array.isArray(entry.team.logos)) detail.teamLogos = entry.team.logos;
+    }
+    if (rosterRes.status === "fulfilled" && rosterRes.value) {
+      entry.roster = rosterRes.value;
+    }
+    if (resultsRes.status === "fulfilled" && resultsRes.value) {
+      entry.results = Array.isArray(resultsRes.value.events) ? resultsRes.value.events : [];
+    }
+    if (fixturesRes.status === "fulfilled" && fixturesRes.value) {
+      entry.fixtures = Array.isArray(fixturesRes.value.events) ? fixturesRes.value.events : [];
+    }
+    if (newsRes.status === "fulfilled" && newsRes.value && Array.isArray(newsRes.value.articles) && newsRes.value.articles.length) {
+      entry.news = newsRes.value.articles;
+    } else {
+      try {
+        const lgNews = await fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/news?team=${encodeURIComponent(teamId)}&limit=20`);
+        if (lgNews && Array.isArray(lgNews.articles)) entry.news = lgNews.articles;
+      } catch {}
+    }
+
+    if (!entry.team && !entry.roster && !entry.results.length && !entry.fixtures.length) {
+      entry.error = "Club data is unavailable from the provider right now.";
+    }
+  } catch (err) {
+    if (reqId === state.teamRequest) entry.error = err.message || "Could not load club data.";
+  } finally {
+    entry.loadingCore = false;
+    if (reqId === state.teamRequest) {
+      if (elements.teamDetailUpdated) {
+        elements.teamDetailUpdated.textContent = `Updated ${formatDate(new Date(), { hour: "numeric", minute: "2-digit" })}`;
+      }
+      renderPage();
+      if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
+        loadTeamTransfers(detail, entry);
+      } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
+        loadTeamHistory(detail, entry);
+      }
+    }
+  }
+}
+
+function normalizeTransfersPayload(data, teamId) {
+  const raw = data && data.transactions;
+  if (raw && !Array.isArray(raw) && (Array.isArray(raw.in) || Array.isArray(raw.out))) {
+    return { in: raw.in || [], out: raw.out || [] };
+  }
+  const list = Array.isArray(raw) ? raw : [];
+  const arrivals = [];
+  const departures = [];
+  for (const item of list) {
+    const fromId = String(item.from && item.from.id || "");
+    const toId = String(item.to && item.to.id || "");
+    if (toId === String(teamId)) arrivals.push(item);
+    else if (fromId === String(teamId)) departures.push(item);
+  }
+  return { in: arrivals, out: departures };
+}
+
+async function loadTeamTransfers(detail, entry, requestedYear = null) {
+  const currentYear = getSeasonStartYear(new Date());
+  const targetYear = requestedYear || entry.transfersSeason || currentYear;
+  entry.transfersSeason = targetYear;
+  if (entry.transfersBySeason.has(targetYear)) {
+    renderTeamDetail();
+    return;
+  }
+  entry.loadingTransfers = true;
+  renderTeamDetail();
+  const { apiSlug, teamId } = detail;
+  try {
+    const data = await fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/transactions?season=${targetYear}&team=${encodeURIComponent(teamId)}&limit=50`);
+    const parsed = normalizeTransfersPayload(data, teamId);
+    entry.transfersBySeason.set(targetYear, parsed);
+    // Auto-fallback once to previous season if initial auto load is empty
+    if (!requestedYear && parsed.in.length === 0 && parsed.out.length === 0 && targetYear === currentYear) {
+      const prevYear = currentYear - 1;
+      const prevData = await fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/transactions?season=${prevYear}&team=${encodeURIComponent(teamId)}&limit=50`);
+      const prevParsed = normalizeTransfersPayload(prevData, teamId);
+      entry.transfersBySeason.set(prevYear, prevParsed);
+      if (prevParsed.in.length > 0 || prevParsed.out.length > 0) {
+        entry.transfersSeason = prevYear;
+      }
+    }
+  } catch (err) {
+    entry.transfersBySeason.set(targetYear, { in: [], out: [], error: err.message });
+  } finally {
+    entry.loadingTransfers = false;
+    if (state.teamDetail && state.teamDetail.teamId === detail.teamId) {
+      renderTeamDetail();
+    }
+  }
+}
+
+async function loadTeamHistory(detail, entry) {
+  if (entry.history || entry.loadingHistory) return;
+  entry.loadingHistory = true;
+  renderTeamDetail();
+  const currentYear = getSeasonStartYear(new Date());
+  const years = [currentYear, currentYear - 1, currentYear - 2, currentYear - 3, currentYear - 4];
+  const { apiSlug, teamId } = detail;
+  try {
+    const results = await Promise.allSettled(years.map((yr) =>
+      fetchJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(apiSlug)}/standings?season=${yr}&region=us&lang=en&contentorigin=espn`)
+        .then((data) => ({ year: yr, data }))
+    ));
+    const rows = [];
+    for (const res of results) {
+      if (res.status !== "fulfilled") continue;
+      const { year, data } = res.value;
+      const entries = flattenStandings(data);
+      if (!entries.length) continue;
+      const idx = entries.findIndex((e) => String(e.team && e.team.id) === String(teamId));
+      if (idx === -1) continue;
+      const mapped = mapStanding(entries[idx], idx);
+      const played = Number(mapped.played) || 0;
+      const pts = Number(mapped.points) || 0;
+      rows.push({
+        year,
+        seasonLabel: `${year}-${String((year + 1) % 100).padStart(2, "0")}`,
+        rank: Number(mapped.rank) || idx + 1,
+        totalTeams: entries.length,
+        played,
+        wins: Number(mapped.wins) || 0,
+        draws: Number(mapped.draws) || 0,
+        losses: Number(mapped.losses) || 0,
+        goalsFor: mapped.goalsFor,
+        goalsAgainst: mapped.goalsAgainst,
+        goalDifference: mapped.goalDifference,
+        points: pts,
+        ppg: played > 0 ? (pts / played).toFixed(2) : "—",
+        note: mapped.standingNote
+      });
+    }
+    entry.history = rows;
+  } catch {
+    entry.history = [];
+  } finally {
+    entry.loadingHistory = false;
+    if (state.teamDetail && state.teamDetail.teamId === detail.teamId) {
+      renderTeamDetail();
+    }
+  }
+}
+
+function openRosterPlayerDialog(athleteId, entry, detail) {
+  const athletes = (entry.roster && Array.isArray(entry.roster.athletes)) ? entry.roster.athletes : [];
+  const raw = athletes.find((a) => String(a.id || a.uid) === String(athleteId));
+  if (!raw) return;
+  const p = parseAthleteSeasonStats(raw);
+  const meta = [
+    p.jersey ? { name: "Shirt #", value: `#${p.jersey}` } : null,
+    { name: "Position", value: p.position },
+    p.age ? { name: "Age", value: `${p.age} yrs` } : null,
+    p.citizenship ? { name: "Nationality", value: p.citizenship } : null,
+    p.height ? { name: "Height", value: p.height } : null,
+    p.weight ? { name: "Weight", value: p.weight } : null
+  ].filter(Boolean);
+  const seasonStats = [
+    { name: "Appearances", value: p.appearances },
+    { name: "Sub appearances", value: p.subIns },
+    { name: "Goals", value: p.goals },
+    { name: "Assists", value: p.assists },
+    { name: "Shots", value: p.shots },
+    { name: "Shots on target", value: p.sot },
+    p.group === "Goalkeepers" ? { name: "Saves", value: p.saves } : null,
+    p.group === "Goalkeepers" ? { name: "Goals conceded", value: p.goalsConceded } : null,
+    { name: "Fouls suffered", value: p.foulsSuffered },
+    { name: "Fouls committed", value: p.foulsCommitted },
+    { name: "Yellow cards", value: p.yellowCards },
+    { name: "Red cards", value: p.redCards }
+  ].filter(Boolean);
+
+  state.playerDialogBody.innerHTML = `
+    <p class="player-detail-kicker">${escapeHtml(detail.leagueName)} · Season profile</p>
+    <div class="player-dialog-title-row">
+      <h2 id="player-dialog-title">${escapeHtml(p.name)}</h2>
+      ${p.jersey ? `<span class="player-dialog-rating rating-badge--none">#${escapeHtml(p.jersey)}</span>` : ""}
+    </div>
+    <p class="player-detail-team">${p.flagUrl ? `<img class="squad-flag" src="${escapeHtml(p.flagUrl)}" alt="${escapeHtml(p.citizenship)}" loading="lazy"> ` : ""}${escapeHtml(detail.teamName)}</p>
+    <div class="player-detail-meta">${meta.map((item) => `
+      <div><span>${escapeHtml(item.name)}</span><strong>${escapeHtml(item.value)}</strong></div>
+    `).join("")}</div>
+    <h3>Season statistics</h3>
+    <div class="player-detail-stats">${seasonStats.map((stat) => `
+      <div class="player-detail-stat"><span>${escapeHtml(stat.name)}</span><strong>${escapeHtml(stat.value)}</strong></div>
+    `).join("")}</div>
+    <p class="player-detail-source">Current season league statistics.</p>
+  `;
+  if (!state.playerDialog.open) state.playerDialog.showModal();
+}
+
+function renderTeamTableHtml(rows, activeTeamId, leagueId, showGoals = true) {
+  if (!rows || !rows.length) {
+    return `<div class="empty-state"><strong>Standings unavailable</strong>League table data is not available for this competition right now.</div>`;
+  }
+  return `
+    <div class="table-scroll">
+      <table class="standings-table">
+        <thead>
+          <tr>
+            <th>Pos</th>
+            <th>Team</th>
+            <th>P</th>
+            <th>W</th>
+            <th>D</th>
+            <th>L</th>
+            ${showGoals ? "<th>GF</th><th>GA</th>" : ""}
+            <th>GD</th>
+            <th>Pts</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((row) => {
+            const isActive = String(row.teamId) === String(activeTeamId);
+            return `
+              <tr class="${isActive ? "team-table-highlight" : ""}">
+                <td>${escapeHtml(row.rank)}</td>
+                <td>
+                  <button class="table-club-button" type="button" data-open-team="${escapeHtml(row.teamId || "")}" data-team-name="${escapeHtml(row.team)}" data-league-id="${escapeHtml(leagueId)}" title="Open ${escapeHtml(row.team)} hub">
+                    ${clubBadge(row, "club-badge--table")}<span>${escapeHtml(row.team)}</span>
+                  </button>
+                </td>
+                <td>${escapeHtml(row.played)}</td>
+                <td>${escapeHtml(row.wins)}</td>
+                <td>${escapeHtml(row.draws)}</td>
+                <td>${escapeHtml(row.losses)}</td>
+                ${showGoals ? `<td>${escapeHtml(row.goalsFor ?? "—")}</td><td>${escapeHtml(row.goalsAgainst ?? "—")}</td>` : ""}
+                <td>${escapeHtml(row.goalDifference)}</td>
+                <td><strong>${escapeHtml(row.points)}</strong></td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderTeamOverview(detail, entry, athletes) {
+  const allEvents = getMergedTeamEvents(entry, detail.teamId);
+  const completed = allEvents.filter((e) => e.state === "post").sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
+  const upcoming = allEvents.filter((e) => e.state === "pre" || e.state === "in");
+  const lastFive = completed.slice(0, 5).reverse();
+  const lastMatch = completed[0] || null;
+  const nextMatch = upcoming[0] || null;
+
+  const standingRows = state.standings.get(detail.leagueId) || [];
+  const standingRow = standingRows.find((r) => String(r.teamId) === String(detail.teamId)) || null;
+  const recordItem = entry.team && entry.team.record && entry.team.record.items && entry.team.record.items[0];
+  const played = standingRow ? Number(standingRow.played) : teamRecordStatValue(recordItem, ["gamesPlayed"], 0);
+  const points = standingRow ? Number(standingRow.points) : teamRecordStatValue(recordItem, ["points"], 0);
+  const ppg = played > 0 ? (points / played).toFixed(2) : "—";
+
+  const topScorer = [...athletes].sort((a, b) => b.goals - a.goals || b.assists - a.assists)[0] || null;
+  const topAssister = [...athletes].sort((a, b) => b.assists - a.assists || b.goals - a.goals)[0] || null;
+  const topKeeper = [...athletes].filter((a) => a.group === "Goalkeepers").sort((a, b) => b.saves - a.saves || b.appearances - a.appearances)[0] || null;
+  const topApps = [...athletes].sort((a, b) => b.appearances - a.appearances || b.goals - a.goals)[0] || null;
+
+  const formHtml = lastFive.length
+    ? `<div class="form-strip">${lastFive.map((ev) => {
+        const cls = ev.result === "W" ? "form-badge--w" : ev.result === "L" ? "form-badge--l" : "form-badge--d";
+        const oppShort = ev.opponent.shortDisplayName || ev.opponent.displayName || ev.opponent.name || "OPP";
+        return `
+          <button class="form-match-chip" type="button" data-team-match-detail="${escapeHtml(ev.id)}" title="${escapeHtml(oppShort)} (${escapeHtml(ev.teamScore ?? "")}-${escapeHtml(ev.oppScore ?? "")})">
+            <span class="form-badge ${cls}">${escapeHtml(ev.result || "•")}</span>
+            <span class="form-chip-score">${escapeHtml(ev.teamScore ?? "–")}-${escapeHtml(ev.oppScore ?? "–")}</span>
+            <span class="form-chip-opp">${escapeHtml(oppShort)}</span>
+          </button>
+        `;
+      }).join("")}</div>`
+    : `<p class="detail-empty">No recent completed results available.</p>`;
+
+  const nextMatchHtml = nextMatch
+    ? `
+      <div class="team-mini-match">
+        <div class="team-mini-meta">
+          <span>${escapeHtml(nextMatch.league.name)}</span>
+          <span>${escapeHtml(formatDate(new Date(nextMatch.date), { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</span>
+        </div>
+        <div class="team-mini-teams">
+          <div class="team-mini-side">${clubBadge(nextMatch.home, "club-badge--lineup")}<strong>${escapeHtml(nextMatch.home.displayName || nextMatch.home.name || "Home")}</strong></div>
+          <span class="team-mini-vs">VS</span>
+          <div class="team-mini-side">${clubBadge(nextMatch.away, "club-badge--lineup")}<strong>${escapeHtml(nextMatch.away.displayName || nextMatch.away.name || "Away")}</strong></div>
+        </div>
+        <div class="team-mini-actions">
+          <span class="team-ha-tag">${nextMatch.isHome ? "HOME" : "AWAY"}</span>
+          <button class="tool-btn" type="button" data-team-cal-id="${escapeHtml(nextMatch.id)}">📅 Add to Calendar</button>
+          <button class="tool-btn" type="button" data-team-match-detail="${escapeHtml(nextMatch.id)}">Match centre</button>
+        </div>
+      </div>
+    `
+    : `<p class="detail-empty">No upcoming fixtures scheduled.</p>`;
+
+  const lastMatchHtml = lastMatch
+    ? `
+      <div class="team-mini-match">
+        <div class="team-mini-meta">
+          <span>${escapeHtml(lastMatch.league.name)}</span>
+          <span class="form-badge ${lastMatch.result === "W" ? "form-badge--w" : lastMatch.result === "L" ? "form-badge--l" : "form-badge--d"}">${escapeHtml(lastMatch.result || "FT")}</span>
+        </div>
+        <div class="team-mini-teams">
+          <div class="team-mini-side">${clubBadge(lastMatch.home, "club-badge--lineup")}<strong>${escapeHtml(lastMatch.home.displayName || lastMatch.home.name || "Home")}</strong></div>
+          <span class="team-mini-score">${escapeHtml(lastMatch.homeScore ?? "0")} – ${escapeHtml(lastMatch.awayScore ?? "0")}</span>
+          <div class="team-mini-side">${clubBadge(lastMatch.away, "club-badge--lineup")}<strong>${escapeHtml(lastMatch.away.displayName || lastMatch.away.name || "Away")}</strong></div>
+        </div>
+        <div class="team-mini-actions">
+          <button class="tool-btn" type="button" data-team-match-detail="${escapeHtml(lastMatch.id)}">Match details</button>
+          <button class="tool-btn" type="button" data-team-match-lineup="${escapeHtml(lastMatch.id)}">⚽ Lineups &amp; Ratings</button>
+        </div>
+      </div>
+    `
+    : `<p class="detail-empty">No completed match recorded yet.</p>`;
+
+  const performers = [
+    topScorer ? { label: "Top scorer", player: topScorer, metric: `${topScorer.goals} goals` } : null,
+    topAssister ? { label: "Top assister", player: topAssister, metric: `${topAssister.assists} assists` } : null,
+    topKeeper ? { label: "Goalkeeper saves", player: topKeeper, metric: `${topKeeper.saves} saves` } : null,
+    topApps ? { label: "Most appearances", player: topApps, metric: `${topApps.appearances} apps` } : null
+  ].filter(Boolean);
+
+  const newsPreview = (entry.news || []).slice(0, 3);
+
+  return `
+    <div class="team-overview-grid">
+      <section class="team-panel team-panel--wide">
+        <div class="team-panel-head">
+          <h3>Recent form</h3>
+          <button class="team-panel-link" type="button" data-team-tab="fixtures">All fixtures →</button>
+        </div>
+        ${formHtml}
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Next match</h3></div>
+        ${nextMatchHtml}
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Last match</h3></div>
+        ${lastMatchHtml}
+      </section>
+
+      <section class="team-panel team-panel--wide">
+        <div class="team-panel-head">
+          <h3>League standing · ${escapeHtml(detail.leagueName)}</h3>
+          <button class="team-panel-link" type="button" data-team-tab="table">Full table →</button>
+        </div>
+        ${standingRow ? `
+          <div class="team-kpi-strip">
+            <div class="team-kpi-box"><span>Pos</span><strong>#${escapeHtml(standingRow.rank)}</strong></div>
+            <div class="team-kpi-box"><span>Played</span><strong>${escapeHtml(standingRow.played)}</strong></div>
+            <div class="team-kpi-box"><span>W-D-L</span><strong>${escapeHtml(standingRow.wins)}-${escapeHtml(standingRow.draws)}-${escapeHtml(standingRow.losses)}</strong></div>
+            <div class="team-kpi-box"><span>GD</span><strong>${escapeHtml(standingRow.goalDifference)}</strong></div>
+            <div class="team-kpi-box"><span>Points</span><strong>${escapeHtml(standingRow.points)}</strong></div>
+            <div class="team-kpi-box"><span>PPG</span><strong>${escapeHtml(ppg)}</strong></div>
+          </div>
+        ` : `<p class="detail-empty">Standing snapshot is unavailable.</p>`}
+      </section>
+
+      <section class="team-panel team-panel--wide">
+        <div class="team-panel-head">
+          <h3>Top performers</h3>
+          <button class="team-panel-link" type="button" data-team-tab="player-stats">All player stats →</button>
+        </div>
+        ${performers.length ? `
+          <div class="team-performers-grid">
+            ${performers.map((item) => `
+              <button class="team-performer-card" type="button" data-roster-player="${escapeHtml(item.player.id)}">
+                <span class="team-performer-label">${escapeHtml(item.label)}</span>
+                <strong>${escapeHtml(item.player.name)}</strong>
+                <span class="team-performer-meta">${escapeHtml(item.player.position)}</span>
+                <span class="team-performer-value">${escapeHtml(item.metric)}</span>
+              </button>
+            `).join("")}
+          </div>
+        ` : `<p class="detail-empty">Player statistics are unavailable right now.</p>`}
+      </section>
+
+      ${newsPreview.length ? `
+        <section class="team-panel team-panel--wide">
+          <div class="team-panel-head">
+            <h3>Latest news</h3>
+            <button class="team-panel-link" type="button" data-team-tab="news">All news →</button>
+          </div>
+          <div class="team-news-grid">${newsPreview.map(renderTeamNewsCard).join("")}</div>
+        </section>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderTeamTableTab(detail) {
+  const rows = state.standings.get(detail.leagueId) || [];
+  return `
+    <section class="team-panel">
+      <div class="team-panel-head">
+        <h3>${escapeHtml(detail.leagueName)} Table</h3>
+        <span class="team-panel-note">Click any club to open its profile</span>
+      </div>
+      ${renderTeamTableHtml(rows, detail.teamId, detail.leagueId, true)}
+    </section>
+  `;
+}
+
+function renderTeamFixturesTab(detail, entry) {
+  const allEvents = getMergedTeamEvents(entry, detail.teamId);
+  const filter = state.teamFixtureFilter || "all";
+  let filtered = allEvents;
+  if (filter === "upcoming") filtered = allEvents.filter((e) => e.state === "pre" || e.state === "in");
+  else if (filter === "results") filtered = allEvents.filter((e) => e.state === "post").reverse();
+
+  return `
+    <section class="team-panel">
+      <div class="team-panel-head">
+        <h3>Fixtures &amp; results</h3>
+        <div class="team-fixture-filters">
+          ${[["all", `All (${allEvents.length})`], ["upcoming", `Upcoming (${allEvents.filter((e) => e.state !== "post").length})`], ["results", `Results (${allEvents.filter((e) => e.state === "post").length})`]].map(([id, label]) => `
+            <button class="tool-btn${filter === id ? " active" : ""}" type="button" data-team-fixture-filter="${id}">${label}</button>
+          `).join("")}
+        </div>
+      </div>
+      ${filtered.length ? `
+        <div class="team-fixtures-list">
+          ${filtered.map((ev) => {
+            const isPost = ev.state === "post";
+            const isLive = ev.state === "in";
+            const dateStr = formatDate(new Date(ev.date), { weekday: "short", month: "short", day: "numeric" });
+            const timeStr = formatDate(new Date(ev.date), { hour: "numeric", minute: "2-digit" });
+            return `
+              <div class="team-fixture-row">
+                <div class="team-fixture-date">
+                  <strong>${escapeHtml(dateStr)}</strong>
+                  <span>${escapeHtml(ev.league.name)}</span>
+                </div>
+                <div class="team-fixture-teams">
+                  <div class="team-fixture-side${ev.isHome ? " is-current-club" : ""}">${clubBadge(ev.home, "club-badge--table")}<span>${escapeHtml(ev.home.displayName || ev.home.name || "Home")}</span></div>
+                  <div class="team-fixture-center">
+                    ${isPost || isLive
+                      ? `<span class="team-fixture-score${isLive ? " is-live" : ""}">${escapeHtml(ev.homeScore ?? "0")} – ${escapeHtml(ev.awayScore ?? "0")}</span>`
+                      : `<span class="team-fixture-time">${escapeHtml(timeStr)}</span>`}
+                    ${isPost && ev.result ? `<span class="form-badge ${ev.result === "W" ? "form-badge--w" : ev.result === "L" ? "form-badge--l" : "form-badge--d"}">${ev.result}</span>` : ""}
+                  </div>
+                  <div class="team-fixture-side team-fixture-side--away${!ev.isHome ? " is-current-club" : ""}"><span>${escapeHtml(ev.away.displayName || ev.away.name || "Away")}</span>${clubBadge(ev.away, "club-badge--table")}</div>
+                </div>
+                <div class="team-fixture-actions">
+                  ${ev.state === "pre" ? `<button class="cal-sync-button" type="button" data-team-cal-id="${escapeHtml(ev.id)}" title="Add to calendar">📅</button>` : ""}
+                  <button class="match-detail-link" type="button" data-team-match-detail="${escapeHtml(ev.id)}">Details</button>
+                  <button class="match-detail-link match-lineup-link" type="button" data-team-match-lineup="${escapeHtml(ev.id)}">Lineups</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      ` : `<div class="empty-state"><strong>No matches found</strong>Try switching the fixture filter above.</div>`}
+    </section>
+  `;
+}
+
+function renderTeamSquadTab(detail, athletes) {
+  const query = (state.teamSquadQuery || "").trim().toLowerCase();
+  const filtered = athletes.filter((p) => {
+    if (!query) return true;
+    return `${p.name} ${p.position} ${p.citizenship} ${p.jersey}`.toLowerCase().includes(query);
+  });
+  const ages = athletes.map((p) => p.age).filter((a) => Number.isFinite(a));
+  const avgAge = ages.length ? (ages.reduce((s, a) => s + a, 0) / ages.length).toFixed(1) : "—";
+  const countries = new Set(athletes.map((p) => p.citizenship).filter(Boolean)).size;
+  const groups = ["Goalkeepers", "Defenders", "Midfielders", "Forwards"];
+
+  return `
+    <div class="team-squad-shell">
+      <div class="team-panel squad-toolbar">
+        <div class="squad-summary-pills">
+          <span class="squad-stat-pill">👥 ${athletes.length} Players</span>
+          <span class="squad-stat-pill">🎂 Avg age ${escapeHtml(avgAge)}</span>
+          <span class="squad-stat-pill">🌍 ${countries} Nationalities</span>
+        </div>
+        <label class="search-box squad-search-bar">
+          <span class="sr-only">Filter squad</span>
+          <span aria-hidden="true">⌕</span>
+          <input type="search" data-squad-search value="${escapeHtml(state.teamSquadQuery)}" placeholder="Search player, position, country…" autocomplete="off">
+        </label>
+      </div>
+      ${filtered.length ? groups.map((group) => {
+        const list = filtered.filter((p) => p.group === group).sort((a, b) => (Number(a.jersey) || 999) - (Number(b.jersey) || 999));
+        if (!list.length) return "";
+        return `
+          <section class="team-panel squad-group">
+            <div class="team-panel-head">
+              <h3>${group}</h3>
+              <span class="team-panel-note">${list.length} ${list.length === 1 ? "player" : "players"}</span>
+            </div>
+            <div class="table-scroll">
+              <table class="standings-table squad-table">
+                <thead>
+                  <tr><th>#</th><th>Player</th><th>Nat</th><th>Age</th><th>Ht</th><th>Apps</th><th>G</th><th>A</th><th>YC/RC</th></tr>
+                </thead>
+                <tbody>
+                  ${list.map((p) => `
+                    <tr>
+                      <td class="lineup-number">${escapeHtml(p.jersey || "—")}</td>
+                      <td>
+                        <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}">
+                          <strong>${escapeHtml(p.name)}</strong><span aria-hidden="true"> ↗</span>
+                        </button>
+                        <small class="squad-pos-sub">${escapeHtml(p.position)}</small>
+                      </td>
+                      <td><span class="squad-nat">${p.flagUrl ? `<img class="squad-flag" src="${escapeHtml(p.flagUrl)}" alt="${escapeHtml(p.citizenship)}" loading="lazy">` : ""}${escapeHtml(p.citizenship || "—")}</span></td>
+                      <td>${escapeHtml(p.age ?? "—")}</td>
+                      <td>${escapeHtml(p.height || "—")}</td>
+                      <td>${p.appearances}</td>
+                      <td><strong>${p.goals}</strong></td>
+                      <td>${p.assists}</td>
+                      <td>${p.yellowCards}/${p.redCards}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        `;
+      }).join("") : `<div class="empty-state"><strong>No squad players found</strong>Try clearing the search box.</div>`}
+    </div>
+  `;
+}
+
+function renderTeamPlayerStatsTab(detail, athletes) {
+  const leaderSpecs = [
+    { title: "Top scorers", key: "goals", label: "Goals", fn: (p) => p.goals },
+    { title: "Most assists", key: "assists", label: "Assists", fn: (p) => p.assists },
+    { title: "Shots on target", key: "sot", label: "SOT", fn: (p) => p.sot },
+    { title: "Most appearances", key: "appearances", label: "Apps", fn: (p) => p.appearances },
+    { title: "Goalkeeper saves", key: "saves", label: "Saves", fn: (p) => p.saves },
+    { title: "Yellow & red cards", key: "cards", label: "YC+RC", fn: (p) => p.yellowCards + p.redCards }
+  ];
+
+  const sortKey = state.teamStatsSort || "goals";
+  const sortFns = {
+    goals: (a, b) => b.goals - a.goals || b.assists - a.assists,
+    assists: (a, b) => b.assists - a.assists || b.goals - a.goals,
+    appearances: (a, b) => b.appearances - a.appearances || b.goals - a.goals,
+    shots: (a, b) => b.shots - a.shots || b.sot - a.sot,
+    sot: (a, b) => b.sot - a.sot || b.goals - a.goals,
+    saves: (a, b) => b.saves - a.saves || b.appearances - a.appearances,
+    cards: (a, b) => (b.yellowCards + b.redCards * 2) - (a.yellowCards + a.redCards * 2)
+  };
+  const sorted = [...athletes].sort(sortFns[sortKey] || sortFns.goals);
+
+  return `
+    <div class="team-player-stats-shell">
+      <div class="leader-grid team-leader-cards">
+        ${leaderSpecs.map((spec) => {
+          const rows = [...athletes].filter((p) => spec.fn(p) > 0).sort((a, b) => spec.fn(b) - spec.fn(a)).slice(0, 5);
+          return `
+            <section class="leader-card">
+              <h4>${spec.title}</h4>
+              ${rows.length ? `<ol>${rows.map((p, idx) => `
+                <li>
+                  <span class="leader-rank">${idx + 1}</span>
+                  <span class="leader-player">
+                    <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong></button>
+                    <small>${escapeHtml(p.position)}</small>
+                  </span>
+                  <strong class="leader-value">${spec.fn(p)}</strong>
+                </li>
+              `).join("")}</ol>` : `<p class="detail-empty" style="padding:14px;">No recorded ${spec.label.toLowerCase()} yet.</p>`}
+            </section>
+          `;
+        }).join("")}
+      </div>
+
+      <section class="team-panel">
+        <div class="team-panel-head">
+          <h3>Full squad statistics</h3>
+          <span class="team-panel-note">Click column headers to sort</span>
+        </div>
+        <div class="table-scroll">
+          <table class="standings-table squad-stats-table">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Pos</th>
+                <th><button class="sort-col-btn${sortKey === "appearances" ? " active" : ""}" type="button" data-team-stats-sort="appearances">Apps</button></th>
+                <th><button class="sort-col-btn${sortKey === "goals" ? " active" : ""}" type="button" data-team-stats-sort="goals">G</button></th>
+                <th><button class="sort-col-btn${sortKey === "assists" ? " active" : ""}" type="button" data-team-stats-sort="assists">A</button></th>
+                <th><button class="sort-col-btn${sortKey === "shots" ? " active" : ""}" type="button" data-team-stats-sort="shots">Shots</button></th>
+                <th><button class="sort-col-btn${sortKey === "sot" ? " active" : ""}" type="button" data-team-stats-sort="sot">SOT</button></th>
+                <th><button class="sort-col-btn${sortKey === "saves" ? " active" : ""}" type="button" data-team-stats-sort="saves">Saves</button></th>
+                <th><button class="sort-col-btn${sortKey === "cards" ? " active" : ""}" type="button" data-team-stats-sort="cards">YC/RC</button></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sorted.map((p) => `
+                <tr>
+                  <td><button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong></button></td>
+                  <td>${escapeHtml(p.positionAbbr || p.position)}</td>
+                  <td>${p.appearances}</td>
+                  <td><strong>${p.goals}</strong></td>
+                  <td>${p.assists}</td>
+                  <td>${p.shots}</td>
+                  <td>${p.sot}</td>
+                  <td>${p.saves}</td>
+                  <td>${p.yellowCards}/${p.redCards}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderTeamStatsTab(detail, entry, athletes) {
+  const rec = entry.team && entry.team.record && entry.team.record.items && entry.team.record.items[0];
+  const played = teamRecordStatValue(rec, ["gamesPlayed"], 0);
+  const wins = teamRecordStatValue(rec, ["wins"], 0);
+  const draws = teamRecordStatValue(rec, ["ties", "draws"], 0);
+  const losses = teamRecordStatValue(rec, ["losses"], 0);
+  const pts = teamRecordStatValue(rec, ["points"], 0);
+  const gf = teamRecordStatValue(rec, ["pointsFor"], 0);
+  const ga = teamRecordStatValue(rec, ["pointsAgainst"], 0);
+  const gd = teamRecordStatValue(rec, ["pointDifferential"], gf - ga);
+
+  const hPlayed = teamRecordStatValue(rec, ["homeGamesPlayed"], 0);
+  const hWins = teamRecordStatValue(rec, ["homeWins"], 0);
+  const hDraws = teamRecordStatValue(rec, ["homeTies"], 0);
+  const hLosses = teamRecordStatValue(rec, ["homeLosses"], 0);
+  const hGF = teamRecordStatValue(rec, ["homePointsFor"], 0);
+  const hGA = teamRecordStatValue(rec, ["homePointsAgainst"], 0);
+  const hPts = hWins * 3 + hDraws;
+
+  const aPlayed = teamRecordStatValue(rec, ["awayGamesPlayed"], 0);
+  const aWins = teamRecordStatValue(rec, ["awayWins"], 0);
+  const aDraws = teamRecordStatValue(rec, ["awayTies"], 0);
+  const aLosses = teamRecordStatValue(rec, ["awayLosses"], 0);
+  const aGF = teamRecordStatValue(rec, ["awayPointsFor"], 0);
+  const aGA = teamRecordStatValue(rec, ["awayPointsAgainst"], 0);
+  const aPts = aWins * 3 + aDraws;
+
+  const completed = getMergedTeamEvents(entry, detail.teamId).filter((e) => e.state === "post");
+  const cleanSheets = completed.filter((e) => Number(e.oppScore) === 0).length;
+  const winPct = played > 0 ? `${Math.round((wins / played) * 100)}%` : "—";
+  const ppg = played > 0 ? (pts / played).toFixed(2) : "—";
+  const gfPg = played > 0 ? (gf / played).toFixed(2) : "—";
+  const gaPg = played > 0 ? (ga / played).toFixed(2) : "—";
+
+  const totals = athletes.reduce((acc, p) => {
+    acc.shots += p.shots;
+    acc.sot += p.sot;
+    acc.saves += p.saves;
+    acc.foulsCommitted += p.foulsCommitted;
+    acc.foulsSuffered += p.foulsSuffered;
+    acc.yellow += p.yellowCards;
+    acc.red += p.redCards;
+    return acc;
+  }, { shots: 0, sot: 0, saves: 0, foulsCommitted: 0, foulsSuffered: 0, yellow: 0, red: 0 });
+  const shotAccuracy = totals.shots > 0 ? `${Math.round((totals.sot / totals.shots) * 100)}%` : "—";
+
+  const splitRows = [
+    { label: "Matches played", home: hPlayed, away: aPlayed },
+    { label: "Wins", home: hWins, away: aWins },
+    { label: "Draws", home: hDraws, away: aDraws },
+    { label: "Losses", home: hLosses, away: aLosses },
+    { label: "Goals scored", home: hGF, away: aGF },
+    { label: "Goals conceded", home: hGA, away: aGA },
+    { label: "Points earned", home: hPts, away: aPts }
+  ];
+
+  return `
+    <div class="team-stats-shell">
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Season overview</h3><span class="team-panel-note">${escapeHtml(detail.leagueName)}</span></div>
+        <div class="team-stats-kpis">
+          <div class="team-kpi-box"><span>Played</span><strong>${played}</strong></div>
+          <div class="team-kpi-box"><span>Record (W-D-L)</span><strong>${wins}-${draws}-${losses}</strong></div>
+          <div class="team-kpi-box"><span>Win rate</span><strong>${winPct}</strong></div>
+          <div class="team-kpi-box"><span>Points / PPG</span><strong>${pts} (${ppg})</strong></div>
+          <div class="team-kpi-box"><span>Goals scored</span><strong>${gf} (${gfPg}/g)</strong></div>
+          <div class="team-kpi-box"><span>Goals conceded</span><strong>${ga} (${gaPg}/g)</strong></div>
+          <div class="team-kpi-box"><span>Goal diff</span><strong>${gd > 0 ? `+${gd}` : gd}</strong></div>
+          <div class="team-kpi-box"><span>Clean sheets</span><strong>${cleanSheets}</strong></div>
+        </div>
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Home vs away split</h3></div>
+        <div class="split-compare-list">
+          <div class="team-stat-labels"><strong>Home</strong><span>Metric</span><strong>Away</strong></div>
+          ${splitRows.map((row) => {
+            const sum = row.home + row.away;
+            const pct = sum > 0 ? Math.round((row.home / sum) * 100) : 50;
+            return `
+              <div class="team-stat-row">
+                <strong>${row.home}</strong>
+                <span>${row.label}</span>
+                <strong>${row.away}</strong>
+                <div class="stat-bar"><i style="width:${pct}%"></i><i style="width:${100 - pct}%"></i></div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Squad aggregate totals</h3></div>
+        <div class="team-stats-kpis">
+          <div class="team-kpi-box"><span>Total shots</span><strong>${totals.shots}</strong></div>
+          <div class="team-kpi-box"><span>Shots on target</span><strong>${totals.sot}</strong></div>
+          <div class="team-kpi-box"><span>Shot accuracy</span><strong>${shotAccuracy}</strong></div>
+          <div class="team-kpi-box"><span>GK saves</span><strong>${totals.saves}</strong></div>
+          <div class="team-kpi-box"><span>Fouls won</span><strong>${totals.foulsSuffered}</strong></div>
+          <div class="team-kpi-box"><span>Fouls committed</span><strong>${totals.foulsCommitted}</strong></div>
+          <div class="team-kpi-box"><span>Yellow cards</span><strong>${totals.yellow}</strong></div>
+          <div class="team-kpi-box"><span>Red cards</span><strong>${totals.red}</strong></div>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderTeamTransfersTab(detail, entry) {
+  const currentYear = getSeasonStartYear(new Date());
+  const seasons = [currentYear, currentYear - 1, currentYear - 2];
+  const activeSeason = entry.transfersSeason || currentYear;
+  const payload = entry.transfersBySeason.get(activeSeason);
+
+  const seasonPills = seasons.map((yr) => `
+    <button class="tool-btn${yr === activeSeason ? " active" : ""}" type="button" data-transfer-season="${yr}">${yr}/${String((yr + 1) % 100).padStart(2, "0")}</button>
+  `).join("");
+
+  if (entry.loadingTransfers) {
+    return `
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Transfers</h3><div class="transfers-season-pills">${seasonPills}</div></div>
+        <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading transfer activity…</span></div>
+      </section>
+    `;
+  }
+
+  const arrivals = (payload && payload.in) || [];
+  const departures = (payload && payload.out) || [];
+
+  const renderTransferCard = (t, dir) => {
+    const otherClub = dir === "in" ? (t.from || {}) : (t.to || {});
+    const playerName = t.athlete && (t.athlete.displayName || `${t.athlete.firstName || ""} ${t.athlete.lastName || ""}`.trim()) || "Player";
+    const dateLabel = t.date ? formatDate(new Date(t.date), { month: "short", day: "numeric", year: "numeric" }) : "";
+    const feeLabel = t.displayAmount || t.type || "Undisclosed";
+    return `
+      <article class="transfer-card">
+        <div class="transfer-card-top">
+          <span class="transfer-badge ${dir === "in" ? "transfer-badge--in" : "transfer-badge--out"}">${dir === "in" ? "↓ IN" : "↑ OUT"}</span>
+          <span class="transfer-date">${escapeHtml(dateLabel)}</span>
+        </div>
+        <strong class="transfer-player">${escapeHtml(playerName)}</strong>
+        <div class="transfer-meta">
+          <span class="transfer-club">${clubBadge(otherClub, "club-badge--table")}<span>${dir === "in" ? "From" : "To"} ${escapeHtml(otherClub.displayName || otherClub.name || "Other club")}</span></span>
+          <span class="transfer-fee">${escapeHtml(feeLabel)}</span>
+        </div>
+      </article>
+    `;
+  };
+
+  return `
+    <section class="team-panel">
+      <div class="team-panel-head">
+        <h3>Transfers · ${activeSeason}/${String((activeSeason + 1) % 100).padStart(2, "0")}</h3>
+        <div class="transfers-season-pills">${seasonPills}</div>
+      </div>
+      <div class="transfers-summary-bar">
+        <span class="transfer-badge transfer-badge--in">↓ ${arrivals.length} Arrivals</span>
+        <span class="transfer-badge transfer-badge--out">↑ ${departures.length} Departures</span>
+      </div>
+      ${(arrivals.length || departures.length) ? `
+        <div class="transfers-grid">
+          <div class="transfers-col">
+            <h4>Arrivals (In)</h4>
+            ${arrivals.length ? arrivals.map((t) => renderTransferCard(t, "in")).join("") : `<p class="detail-empty">No arrivals recorded.</p>`}
+          </div>
+          <div class="transfers-col">
+            <h4>Departures (Out)</h4>
+            ${departures.length ? departures.map((t) => renderTransferCard(t, "out")).join("") : `<p class="detail-empty">No departures recorded.</p>`}
+          </div>
+        </div>
+      ` : `<div class="empty-state"><strong>No transfers recorded for ${activeSeason}/${String((activeSeason + 1) % 100).padStart(2, "0")}</strong>Try selecting another season above.</div>`}
+    </section>
+  `;
+}
+
+function renderTeamHistoryTab(detail, entry) {
+  if (entry.loadingHistory) {
+    return `
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Club league history</h3></div>
+        <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading historical league finishes…</span></div>
+      </section>
+    `;
+  }
+  const rows = entry.history || [];
+  if (!rows.length) {
+    return `
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Club league history</h3></div>
+        <div class="empty-state"><strong>Historical finishes unavailable</strong>Past season standings were not returned for this club.</div>
+      </section>
+    `;
+  }
+  const bestFinish = rows.reduce((best, r) => (r.rank < best.rank ? r : best), rows[0]);
+  const highestPts = rows.reduce((best, r) => (r.points > best.points ? r : best), rows[0]);
+  const mostGoals = rows.reduce((best, r) => ((Number(r.goalsFor) || 0) > (Number(best.goalsFor) || 0) ? r : best), rows[0]);
+  const avgPts = (rows.reduce((s, r) => s + r.points, 0) / rows.length).toFixed(1);
+  const chronological = [...rows].reverse();
+
+  return `
+    <div class="team-history-shell">
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>${rows.length}-season summary · ${escapeHtml(detail.leagueName)}</h3></div>
+        <div class="team-stats-kpis">
+          <div class="team-kpi-box"><span>Best finish</span><strong>#${bestFinish.rank} (${bestFinish.seasonLabel})</strong></div>
+          <div class="team-kpi-box"><span>Highest points</span><strong>${highestPts.points} pts (${highestPts.seasonLabel})</strong></div>
+          <div class="team-kpi-box"><span>Most goals</span><strong>${escapeHtml(mostGoals.goalsFor)} (${mostGoals.seasonLabel})</strong></div>
+          <div class="team-kpi-box"><span>Avg points</span><strong>${avgPts} / season</strong></div>
+        </div>
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>League position trend</h3></div>
+        <div class="history-trend-chart">
+          ${chronological.map((r) => {
+            const pct = Math.max(12, Math.round(((r.totalTeams + 1 - r.rank) / Math.max(1, r.totalTeams)) * 100));
+            return `
+              <div class="history-bar-col" title="${r.seasonLabel}: #${r.rank} (${r.points} pts)">
+                <span class="history-bar-rank">#${r.rank}</span>
+                <div class="history-bar-track">
+                  <div class="history-bar-fill${r.rank === 1 ? " is-champ" : r.rank <= 4 ? " is-top4" : ""}" style="height:${pct}%"></div>
+                </div>
+                <span class="history-bar-label">${r.seasonLabel}</span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>Season-by-season record</h3></div>
+        <div class="table-scroll">
+          <table class="standings-table">
+            <thead>
+              <tr><th>Season</th><th>Pos</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th><th>PPG</th></tr>
+            </thead>
+            <tbody>
+              ${rows.map((r) => `
+                <tr>
+                  <td><strong>${r.seasonLabel}</strong></td>
+                  <td><span class="history-pos-badge${r.rank === 1 ? " is-champ" : r.rank <= 4 ? " is-top4" : ""}">${r.rank === 1 ? "🏆 " : ""}#${r.rank}</span></td>
+                  <td>${r.played}</td>
+                  <td>${r.wins}</td>
+                  <td>${r.draws}</td>
+                  <td>${r.losses}</td>
+                  <td>${escapeHtml(r.goalsFor)}</td>
+                  <td>${escapeHtml(r.goalsAgainst)}</td>
+                  <td>${escapeHtml(r.goalDifference)}</td>
+                  <td><strong>${r.points}</strong></td>
+                  <td>${r.ppg}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderTeamNewsCard(article) {
+  const firstImg = listFrom(article.images)[0];
+  const imgUrl = safeEspnUrl(typeof firstImg === "string" ? firstImg : (firstImg && (firstImg.url || firstImg.href)), ["espncdn.com", "akamaized.net"]);
+  const linkUrl = safeEspnUrl(article.links && article.links.web && article.links.web.href || article.link, ["espn.com"]);
+  const pubDate = article.published ? formatDate(new Date(article.published), { month: "short", day: "numeric", year: "numeric" }) : "";
+  const title = article.headline || article.title || "Club news";
+  const desc = article.description || "";
+  if (!linkUrl) {
+    return `<article class="team-news-card">${imgUrl ? `<img class="team-news-image" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(title)}" loading="lazy" referrerpolicy="no-referrer">` : ""}<div class="team-news-body"><small>${escapeHtml(pubDate)}</small><h4>${escapeHtml(title)}</h4>${desc ? `<p>${escapeHtml(desc)}</p>` : ""}</div></article>`;
+  }
+  return `
+    <a class="team-news-card" href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer">
+      ${imgUrl ? `<img class="team-news-image" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(title)}" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      <div class="team-news-body">
+        <small>${escapeHtml(pubDate)}</small>
+        <h4>${escapeHtml(title)}</h4>
+        ${desc ? `<p>${escapeHtml(desc)}</p>` : ""}
+      </div>
+    </a>
+  `;
+}
+
+function renderTeamNewsTab(detail, entry) {
+  const articles = entry.news || [];
+  return `
+    <section class="team-panel">
+      <div class="team-panel-head"><h3>${escapeHtml(detail.teamName)} news</h3><span class="team-panel-note">${articles.length} articles</span></div>
+      ${articles.length
+        ? `<div class="team-news-grid">${articles.map(renderTeamNewsCard).join("")}</div>`
+        : `<div class="empty-state"><strong>No recent news</strong>Check back later for updates on ${escapeHtml(detail.teamName)}.</div>`}
+    </section>
+  `;
+}
+
+function renderTeamDetail() {
+  const detail = state.teamDetail;
+  if (!detail || !elements.teamDetailContent) return;
+  const entry = getTeamCacheEntry(detail.apiSlug, detail.teamId);
+  const teamColor = sanitizeKitHex(entry.team && entry.team.color, "#34d399");
+  const standingSummary = (entry.team && entry.team.standingSummary) || detail.leagueName;
+  const recordItem = entry.team && entry.team.record && entry.team.record.items && entry.team.record.items[0];
+  const recordSummary = recordItem && recordItem.summary ? `${recordItem.summary} (W-D-L)` : "";
+  const athletes = (entry.roster && Array.isArray(entry.roster.athletes))
+    ? entry.roster.athletes.map(parseAthleteSeasonStats)
+    : [];
+
+  let tabBody;
+  if (entry.loadingCore) {
+    tabBody = `<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading ${escapeHtml(detail.teamName)} overview, squad, fixtures, stats &amp; news…</span></div>`;
+  } else if (entry.error) {
+    tabBody = `<div class="empty-state"><strong>Club hub unavailable</strong>${escapeHtml(entry.error)}</div>`;
+  } else if (state.teamTab === "table") {
+    tabBody = renderTeamTableTab(detail);
+  } else if (state.teamTab === "fixtures") {
+    tabBody = renderTeamFixturesTab(detail, entry);
+  } else if (state.teamTab === "squad") {
+    tabBody = renderTeamSquadTab(detail, athletes);
+  } else if (state.teamTab === "player-stats") {
+    tabBody = renderTeamPlayerStatsTab(detail, athletes);
+  } else if (state.teamTab === "team-stats") {
+    tabBody = renderTeamStatsTab(detail, entry, athletes);
+  } else if (state.teamTab === "transfers") {
+    tabBody = renderTeamTransfersTab(detail, entry);
+  } else if (state.teamTab === "history") {
+    tabBody = renderTeamHistoryTab(detail, entry);
+  } else if (state.teamTab === "news") {
+    tabBody = renderTeamNewsTab(detail, entry);
+  } else {
+    tabBody = renderTeamOverview(detail, entry, athletes);
+  }
+
+  const badgeObj = {
+    team: detail.teamName,
+    teamId: detail.teamId,
+    teamLogos: detail.teamLogos,
+    teamLogo: detail.teamLogo
+  };
+
+  elements.teamDetailContent.innerHTML = `
+    <header class="team-hero" style="--club-accent:${escapeHtml(teamColor)}">
+      <div class="team-hero-banner">
+        ${clubBadge(badgeObj, "club-badge--hero")}
+        <div class="team-hero-info">
+          <h2>${escapeHtml(detail.teamName)}</h2>
+          <div class="team-hero-meta">
+            <span class="team-meta-pill">🏆 ${escapeHtml(standingSummary)}</span>
+            ${recordSummary ? `<span class="team-meta-pill">${escapeHtml(recordSummary)}</span>` : ""}
+            ${athletes.length ? `<span class="team-meta-pill">👥 ${athletes.length} squad players</span>` : ""}
+          </div>
+        </div>
+      </div>
+    </header>
+    <nav class="detail-tabs team-tabs" role="tablist" aria-label="Club sections">
+      ${TEAM_TABS.map((t) => `<button type="button" role="tab" data-team-tab="${t.id}" aria-selected="${state.teamTab === t.id}" class="${state.teamTab === t.id ? "active" : ""}">${t.label}</button>`).join("")}
+    </nav>
+    <div class="team-tab-panel">${tabBody}</div>
+  `;
+}
+
 function renderPage() {
   elements.appLayout.hidden = false;
   const isDetail = Boolean(state.detailMatchId);
+  const isTeam = Boolean(state.teamDetail);
   const isLineups = state.page === "lineups";
   const isStandings = state.page === "standings";
   const isLeagueStats = state.page === "stats";
-  elements.matchCount.hidden = isDetail || isLineups || isStandings || isLeagueStats;
-  elements.matchView.hidden = isLineups || isStandings || isLeagueStats || isDetail;
-  if (elements.lineupsView) elements.lineupsView.hidden = !isLineups || isDetail;
-  elements.standingsView.hidden = !isStandings || isDetail;
-  elements.leagueStatsView.hidden = !isLeagueStats || isDetail;
+  elements.matchCount.hidden = isDetail || isTeam || isLineups || isStandings || isLeagueStats;
+  elements.matchView.hidden = isLineups || isStandings || isLeagueStats || isDetail || isTeam;
+  if (elements.lineupsView) elements.lineupsView.hidden = !isLineups || isDetail || isTeam;
+  elements.standingsView.hidden = !isStandings || isDetail || isTeam;
+  elements.leagueStatsView.hidden = !isLeagueStats || isDetail || isTeam;
+  if (elements.teamDetailView) elements.teamDetailView.hidden = !isTeam || isDetail;
   elements.detailView.hidden = !isDetail;
   document.querySelectorAll(".primary-link").forEach((link) => {
     const selected = link.dataset.page === state.page && link.dataset.nav !== "start";
@@ -2884,15 +4114,19 @@ function renderPage() {
     else link.removeAttribute("aria-current");
   });
   document.querySelector(".section-kicker").textContent = isDetail
-    ? "FOOTBALL / MATCH CENTRE" : isLineups ? "FOOTBALL / TACTICAL LINEUPS & RATINGS" : `FOOTBALL / ${state.page.toUpperCase()}`;
+    ? "FOOTBALL / MATCH CENTRE"
+    : isTeam ? "FOOTBALL / CLUB PROFILE"
+      : isLineups ? "FOOTBALL / TACTICAL LINEUPS & RATINGS" : `FOOTBALL / ${state.page.toUpperCase()}`;
   document.querySelector("h1").childNodes[0].textContent = isDetail ? "Match centre "
-    : isLineups ? "Lineups " : state.page === "standings" ? "Standings " : state.page === "stats" ? "Player stats " : state.page === "scores" ? "Scores " : "Matches ";
-  elements.dateStrip.hidden = isStandings || isLeagueStats || isDetail;
+    : isTeam ? `${state.teamDetail.teamName} `
+      : isLineups ? "Lineups " : state.page === "standings" ? "Standings " : state.page === "stats" ? "Player stats " : state.page === "scores" ? "Scores " : "Matches ";
+  elements.dateStrip.hidden = isStandings || isLeagueStats || isDetail || isTeam;
   const dateRow = elements.dateStrip.closest(".date-picker-row");
-  if (dateRow) dateRow.hidden = isStandings || isLeagueStats || isDetail;
-  elements.refreshButton.hidden = isDetail;
+  if (dateRow) dateRow.hidden = isStandings || isLeagueStats || isDetail || isTeam;
+  elements.refreshButton.hidden = isDetail || isTeam;
   elements.refreshButton.disabled = state.loading;
   if (isDetail) renderMatchDetails();
+  else if (isTeam) renderTeamDetail();
   else if (isLineups) renderLineupsPage();
   else if (isStandings) renderStandings();
   else if (isLeagueStats) renderLeagueStats();
@@ -2944,6 +4178,7 @@ document.querySelector(".primary-nav").addEventListener("click", (event) => {
   event.preventDefault();
   state.detailMatchId = null;
   state.detailRequest += 1;
+  state.teamDetail = null;
   const page = link.dataset.page;
   history.replaceState(null, "", `#${page}`);
   selectPage(page);
@@ -2953,6 +4188,7 @@ function selectStartPremierLeague(event) {
   if (event) event.preventDefault();
   state.detailMatchId = null;
   state.detailRequest += 1;
+  state.teamDetail = null;
   state.selectedLeague = "eng.1";
   state.filter = "upcoming";
   history.replaceState(null, "", "#fixtures");
@@ -2970,6 +4206,8 @@ if (startNavLink) {
 document.querySelector("#competitions").addEventListener("click", (event) => {
   const button = event.target.closest("[data-league]");
   if (!button) return;
+  state.detailMatchId = null;
+  state.teamDetail = null;
   state.selectedLeague = button.dataset.league;
   document.querySelectorAll(".league-filter").forEach((filter) => {
     filter.classList.toggle("selected", filter.dataset.league === state.selectedLeague);
@@ -3046,9 +4284,153 @@ elements.matchList.addEventListener("click", (event) => {
 document.querySelector("#detail-back").addEventListener("click", () => {
   state.detailMatchId = null;
   state.detailRequest += 1;
-  history.replaceState(null, "", `#${state.page}`);
+  if (state.teamDetail) {
+    const hashTab = state.teamTab === "overview" ? "" : `/${state.teamTab}`;
+    history.replaceState(null, "", `#team/${encodeURIComponent(state.teamDetail.leagueId)}/${encodeURIComponent(state.teamDetail.teamId)}${hashTab}`);
+  } else {
+    history.replaceState(null, "", `#${state.page}`);
+  }
   renderPage();
 });
+
+if (elements.teamDetailBack) {
+  elements.teamDetailBack.addEventListener("click", () => {
+    const ret = (state.teamDetail && state.teamDetail.returnPage) || state.page || "standings";
+    state.teamDetail = null;
+    history.replaceState(null, "", `#${ret}`);
+    renderPage();
+  });
+}
+
+function handleOpenTeamClick(event) {
+  const btn = event.target.closest("[data-open-team]");
+  if (!btn || !btn.dataset.openTeam) return;
+  openTeamHub({
+    teamId: btn.dataset.openTeam,
+    teamName: btn.dataset.teamName || "Club",
+    leagueId: btn.dataset.leagueId || state.selectedLeague || "eng.1",
+    tab: "overview"
+  });
+}
+
+if (elements.standingsContent) {
+  elements.standingsContent.addEventListener("click", handleOpenTeamClick);
+}
+if (elements.liveStandingsBody) {
+  elements.liveStandingsBody.addEventListener("click", handleOpenTeamClick);
+}
+
+function ensureTeamMatchInState(matchId) {
+  let existing = state.matches.find((m) => m.id === matchId);
+  if (existing) return existing;
+  if (!state.teamDetail) return null;
+  const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+  const ev = getMergedTeamEvents(entry, state.teamDetail.teamId).find((e) => e.id === matchId);
+  if (!ev) return null;
+  const normalized = {
+    id: ev.id,
+    league: ev.league,
+    home: ev.home,
+    away: ev.away,
+    homeScore: ev.homeScore,
+    awayScore: ev.awayScore,
+    date: ev.date,
+    state: ev.state,
+    status: ev.status,
+    note: "",
+    broadcasts: []
+  };
+  state.matches.push(normalized);
+  return normalized;
+}
+
+if (elements.teamDetailContent) {
+  elements.teamDetailContent.addEventListener("click", (event) => {
+    const openTeam = event.target.closest("[data-open-team]");
+    if (openTeam && openTeam.dataset.openTeam) {
+      openTeamHub({
+        teamId: openTeam.dataset.openTeam,
+        teamName: openTeam.dataset.teamName || "Club",
+        leagueId: openTeam.dataset.leagueId || (state.teamDetail && state.teamDetail.leagueId) || "eng.1",
+        tab: "overview"
+      });
+      return;
+    }
+    const tabBtn = event.target.closest("[data-team-tab]");
+    if (tabBtn && state.teamDetail) {
+      state.teamTab = tabBtn.dataset.teamTab;
+      const hashTab = state.teamTab === "overview" ? "" : `/${state.teamTab}`;
+      history.replaceState(null, "", `#team/${encodeURIComponent(state.teamDetail.leagueId)}/${encodeURIComponent(state.teamDetail.teamId)}${hashTab}`);
+      const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+      renderTeamDetail();
+      if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
+        loadTeamTransfers(state.teamDetail, entry);
+      } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
+        loadTeamHistory(state.teamDetail, entry);
+      }
+      return;
+    }
+    const fixFilter = event.target.closest("[data-team-fixture-filter]");
+    if (fixFilter) {
+      state.teamFixtureFilter = fixFilter.dataset.teamFixtureFilter;
+      renderTeamDetail();
+      return;
+    }
+    const sortBtn = event.target.closest("[data-team-stats-sort]");
+    if (sortBtn) {
+      state.teamStatsSort = sortBtn.dataset.teamStatsSort;
+      renderTeamDetail();
+      return;
+    }
+    const transBtn = event.target.closest("[data-transfer-season]");
+    if (transBtn && state.teamDetail) {
+      const year = Number(transBtn.dataset.transferSeason);
+      const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+      loadTeamTransfers(state.teamDetail, entry, year);
+      return;
+    }
+    const rosterPlayerBtn = event.target.closest("[data-roster-player]");
+    if (rosterPlayerBtn && state.teamDetail) {
+      const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+      openRosterPlayerDialog(rosterPlayerBtn.dataset.rosterPlayer, entry, state.teamDetail);
+      return;
+    }
+    const calBtn = event.target.closest("[data-team-cal-id]");
+    if (calBtn) {
+      const match = ensureTeamMatchInState(calBtn.dataset.teamCalId);
+      if (match) openCalendarModal(match);
+      return;
+    }
+    const matchBtn = event.target.closest("[data-team-match-detail]");
+    if (matchBtn) {
+      const match = ensureTeamMatchInState(matchBtn.dataset.teamMatchDetail);
+      if (match) loadMatchDetails(match.id);
+      return;
+    }
+    const lineupBtn = event.target.closest("[data-team-match-lineup]");
+    if (lineupBtn) {
+      const match = ensureTeamMatchInState(lineupBtn.dataset.teamMatchLineup);
+      if (match) {
+        loadMatchDetails(match.id);
+        state.detailTab = "lineups";
+        renderPage();
+      }
+    }
+  });
+
+  elements.teamDetailContent.addEventListener("input", (event) => {
+    const searchEl = event.target.closest("[data-squad-search]");
+    if (!searchEl) return;
+    state.teamSquadQuery = searchEl.value;
+    const pos = searchEl.selectionStart;
+    renderTeamDetail();
+    const nextInput = elements.teamDetailContent.querySelector("[data-squad-search]");
+    if (nextInput) {
+      nextInput.focus();
+      try { nextInput.setSelectionRange(pos, pos); } catch {}
+    }
+  });
+}
 
 elements.detailContent.addEventListener("click", (event) => {
   const revealLineup = event.target.closest("[data-reveal-lineup]");
@@ -3177,7 +4559,18 @@ renderHeaderDate();
 renderLeagueFilters();
 renderDateStrip();
 const initialPage = location.hash.slice(1);
-if (["scores", "fixtures", "lineups", "standings", "stats"].includes(initialPage)) selectPage(initialPage);
+if (initialPage.startsWith("team/")) {
+  const parts = initialPage.split("/");
+  const leagueId = decodeURIComponent(parts[1] || "eng.1");
+  const teamId = decodeURIComponent(parts[2] || "");
+  const tab = decodeURIComponent(parts[3] || "overview");
+  state.page = "standings";
+  if (teamId) {
+    openTeamHub({ teamId, teamName: "Club", leagueId, tab });
+  } else {
+    selectPage("standings");
+  }
+} else if (["scores", "fixtures", "lineups", "standings", "stats"].includes(initialPage)) selectPage(initialPage);
 else selectPage("fixtures");
 
 loadPublicSiteSettings().catch((error) => {

@@ -1815,3 +1815,694 @@ h1 { font-size: 42px; }
     padding: 12px 10px;
   }
 }
+
+/* Clickable Club Buttons in Standings & Live Table */
+.table-club-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.table-club-button:hover {
+  color: var(--green);
+  background: rgba(168, 255, 160, 0.08);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* FotMob-Style Team Hub */
+.team-detail-view {
+  margin-top: 5px;
+}
+.team-hero {
+  position: relative;
+  padding: 20px 22px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--club-accent, #34d399) 22%, #18201b) 0%, #1d241f 60%, #181e1a 100%);
+  border-left: 4px solid var(--club-accent, #34d399);
+}
+.team-hero-banner {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.team-hero-info {
+  min-width: 0;
+}
+.team-hero-info h2 {
+  margin: 0 0 8px;
+  font: 700 26px "Space Grotesk", sans-serif;
+  color: #fff;
+}
+.team-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.team-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(16, 22, 18, 0.55);
+  color: #e6f2e7;
+  font: 500 12px "DM Mono", monospace;
+}
+.team-tabs {
+  display: flex;
+  overflow-x: auto;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  scrollbar-width: thin;
+}
+.team-tabs button {
+  flex: 0 0 auto;
+  padding: 13px 14px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+.team-tab-panel {
+  padding: 18px;
+}
+.team-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.team-panel {
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(24, 30, 26, 0.72);
+}
+.team-panel--wide {
+  grid-column: 1 / -1;
+}
+.team-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.team-panel-head h3 {
+  margin: 0;
+  font: 600 16px "Space Grotesk", sans-serif;
+  color: #fff;
+}
+.team-panel-note {
+  color: var(--muted);
+  font: 11px "DM Mono", monospace;
+}
+.team-panel-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--green);
+  font: 600 12px "Space Grotesk", sans-serif;
+  cursor: pointer;
+}
+.team-panel-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Form Guide */
+.form-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.form-match-chip {
+  flex: 1 1 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.form-match-chip:hover {
+  border-color: var(--green);
+  transform: translateY(-2px);
+}
+.form-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font: 800 11px "DM Mono", monospace;
+}
+.form-badge--w {
+  background: #166534;
+  border: 1px solid #4ade80;
+  color: #dcfce7;
+}
+.form-badge--d {
+  background: #92400e;
+  border: 1px solid #fbbf24;
+  color: #fef3c7;
+}
+.form-badge--l {
+  background: #991b1b;
+  border: 1px solid #f87171;
+  color: #fee2e2;
+}
+.form-chip-score {
+  font: 700 13px "DM Mono", monospace;
+  color: #fff;
+}
+.form-chip-opp {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* Mini Match Cards (Overview) */
+.team-mini-match {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.team-mini-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font: 11px "DM Mono", monospace;
+}
+.team-mini-teams {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.team-mini-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  font-size: 13px;
+}
+.team-mini-vs {
+  color: var(--muted);
+  font: 700 12px "DM Mono", monospace;
+}
+.team-mini-score {
+  font: 800 22px "DM Mono", monospace;
+  color: #fff;
+  white-space: nowrap;
+}
+.team-mini-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.team-ha-tag {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #1b2f20;
+  border: 1px solid #3f6f47;
+  color: var(--green);
+  font: 700 10px "DM Mono", monospace;
+}
+
+/* KPI Boxes & Performers */
+.team-kpi-strip,
+.team-stats-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+.team-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.team-kpi-box span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.team-kpi-box strong {
+  color: #fff;
+  font: 700 17px "DM Mono", monospace;
+}
+.team-performers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.team-performer-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.team-performer-card:hover {
+  border-color: var(--green);
+  background: var(--surface-hover);
+}
+.team-performer-label {
+  color: var(--green);
+  font: 700 10px "DM Mono", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.team-performer-card strong {
+  font: 700 15px "Space Grotesk", sans-serif;
+}
+.team-performer-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.team-performer-value {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #172e1e;
+  border: 1px solid #3c6d45;
+  color: #bbf7d0;
+  font: 700 12px "DM Mono", monospace;
+}
+
+/* Table Tab Active Row */
+.team-table-highlight td {
+  background: rgba(168, 255, 160, 0.12);
+  font-weight: 700;
+}
+
+/* Fixtures Tab */
+.team-fixture-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.team-fixtures-list {
+  display: flex;
+  flex-direction: column;
+}
+.team-fixture-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 6px;
+  border-top: 1px solid var(--border);
+}
+.team-fixture-date {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.team-fixture-date span {
+  color: var(--muted);
+  font-size: 10px;
+}
+.team-fixture-teams {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.team-fixture-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+}
+.team-fixture-side span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-fixture-side--away {
+  justify-content: flex-end;
+  text-align: right;
+}
+.team-fixture-side.is-current-club {
+  color: var(--green);
+  font-weight: 700;
+}
+.team-fixture-center {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 700 13px "DM Mono", monospace;
+}
+.team-fixture-score.is-live {
+  color: #ff8a84;
+}
+.team-fixture-time {
+  color: var(--muted);
+  font-size: 12px;
+}
+.team-fixture-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Squad Tab */
+.team-squad-shell,
+.team-player-stats-shell,
+.team-stats-shell,
+.team-history-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.squad-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.squad-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.squad-stat-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font: 600 12px "Space Grotesk", sans-serif;
+}
+.squad-search-bar {
+  width: min(300px, 100%);
+}
+.squad-pos-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+.squad-nat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.squad-flag {
+  width: 18px;
+  height: 13px;
+  object-fit: cover;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+.sort-col-btn {
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sort-col-btn:hover,
+.sort-col-btn.active {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.team-leader-cards {
+  padding: 0;
+}
+.split-compare-list {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+/* Transfers Tab */
+.transfers-season-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.transfers-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.transfers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.transfers-col h4 {
+  margin: 0 0 10px;
+  font: 600 14px "Space Grotesk", sans-serif;
+  color: #e6f2e7;
+}
+.transfer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.transfer-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.transfer-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font: 700 10px "DM Mono", monospace;
+}
+.transfer-badge--in {
+  background: #143620;
+  border: 1px solid #4ade80;
+  color: #bbf7d0;
+}
+.transfer-badge--out {
+  background: #381818;
+  border: 1px solid #f87171;
+  color: #fecaca;
+}
+.transfer-date {
+  color: var(--muted);
+  font: 11px "DM Mono", monospace;
+}
+.transfer-player {
+  font: 700 14px "Space Grotesk", sans-serif;
+  color: #fff;
+}
+.transfer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.transfer-club {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.transfer-fee {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #1c241e;
+  border: 1px solid var(--border);
+  color: #e6f2e7;
+  font: 600 11px "DM Mono", monospace;
+}
+
+/* History Tab */
+.history-trend-chart {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-around;
+  gap: 14px;
+  min-height: 180px;
+  padding: 16px 12px 6px;
+}
+.history-bar-col {
+  flex: 1;
+  max-width: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.history-bar-rank {
+  color: #fff;
+  font: 700 13px "DM Mono", monospace;
+}
+.history-bar-track {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  max-width: 48px;
+  height: 120px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+}
+.history-bar-fill {
+  width: 100%;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(180deg, #4ade80 0%, #166534 100%);
+  transition: height 0.3s ease;
+}
+.history-bar-fill.is-top4 {
+  background: linear-gradient(180deg, #38bdf8 0%, #0369a1 100%);
+}
+.history-bar-fill.is-champ {
+  background: linear-gradient(180deg, #fde047 0%, #a16207 100%);
+}
+.history-bar-label {
+  color: var(--muted);
+  font: 11px "DM Mono", monospace;
+}
+.history-pos-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--surface-hover);
+  font: 700 11px "DM Mono", monospace;
+}
+.history-pos-badge.is-top4 {
+  background: #0c4a6e;
+  color: #bae6fd;
+}
+.history-pos-badge.is-champ {
+  background: #713f12;
+  color: #fef08a;
+}
+
+/* News Tab */
+.team-news-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+}
+.team-news-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.team-news-card:hover {
+  border-color: var(--green);
+  transform: translateY(-2px);
+}
+.team-news-image {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--surface-hover);
+}
+.team-news-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+}
+.team-news-body small {
+  color: var(--green);
+  font: 10px "DM Mono", monospace;
+}
+.team-news-body h4 {
+  margin: 0;
+  font: 600 14px "Space Grotesk", sans-serif;
+  line-height: 1.35;
+}
+.team-news-body p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (max-width: 720px) {
+  .team-hero {
+    padding: 16px;
+  }
+  .team-hero-info h2 {
+    font-size: 20px;
+  }
+  .team-tab-panel {
+    padding: 12px 10px;
+  }
+  .team-overview-grid,
+  .transfers-grid {
+    grid-template-columns: 1fr;
+  }
+  .team-fixture-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .team-fixture-actions {
+    justify-content: flex-start;
+  }
+  .history-trend-chart {
+    gap: 8px;
+  }
+}

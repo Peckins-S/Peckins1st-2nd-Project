@@ -16,12 +16,41 @@ function getAllowedUrl(value) {
     `^\\/apis\\/(?:site\\/v2|v2)\\/sports\\/soccer\\/(?:all\\/(?:scoreboard|summary)|[a-z]{2,6}\\.[a-z0-9._-]+\\/(?:standings|statistics)|${scope}\\/(?:teams\\/\\d+(?:\\/(?:roster|schedule|statistics))?|news|transactions))$`,
     "i"
   );
-  const isEspn = ["site.api.espn.com", "site.web.api.espn.com"].includes(url.hostname)
-    && espnPath.test(url.pathname);
+  const isEspnSearch = url.hostname === "site.web.api.espn.com"
+    && url.pathname === "/apis/common/v3/search";
+  const isEspnAthlete = url.hostname === "site.web.api.espn.com"
+    && /^\/apis\/common\/v3\/sports\/soccer\/athletes\/\d+(?:\/overview)?$/.test(url.pathname);
+  const isEspn = (["site.api.espn.com", "site.web.api.espn.com"].includes(url.hostname)
+    && espnPath.test(url.pathname))
+    || isEspnSearch
+    || isEspnAthlete;
   const isOpenLiga = url.hostname === "api.openligadb.de"
     && (/^\/getavailableleagues\/\d{4}$/.test(url.pathname)
       || /^\/getmatchdata\/[a-z0-9_-]+\/\d{4}$/i.test(url.pathname));
   if (url.protocol !== "https:" || (!isEspn && !isOpenLiga)) return null;
+
+  if (isEspnSearch) {
+    const query = (url.searchParams.get("query") || "").trim();
+    if (!query || query.length > 80) return null;
+    for (const [key, val] of url.searchParams) {
+      if (key === "query") continue;
+      if (key === "limit") {
+        const n = Number(val);
+        if (!/^\d{1,2}$/.test(val) || n < 1 || n > 30) return null;
+      } else if (key === "mode") {
+        if (val !== "prefix") return null;
+      } else if (key === "lang") {
+        if (val !== "en") return null;
+      } else if (key === "region") {
+        if (val !== "us") return null;
+      } else if (key === "type") {
+        if (!["player,team", "player", "team"].includes(val)) return null;
+      } else {
+        return null;
+      }
+    }
+  }
+  if (isEspnAthlete && url.search) return null;
 
   if (/\/scoreboard$/.test(url.pathname)) {
     if (!/^\d{8}$/.test(url.searchParams.get("dates") || "")) return null;
@@ -82,6 +111,8 @@ function getAllowedUrl(value) {
 }
 
 function cacheDuration(url) {
+  if (url.pathname === "/apis/common/v3/search") return 120;
+  if (url.pathname.startsWith("/apis/common/v3/sports/soccer/athletes/")) return 300;
   if (url.pathname.endsWith("/scoreboard")) return 45;
   if (/^\/getmatchdata\//.test(url.pathname)) return 60;
   if (/^\/getavailableleagues\//.test(url.pathname)) return 3600;

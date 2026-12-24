@@ -282,6 +282,13 @@ const state = {
   teamSquadQuery: "",
   teamStatsSort: "goals",
   teamRequest: 0,
+  globalSearchCache: new Map(),
+  globalSearchRequest: 0,
+  globalSearchTimer: null,
+  globalSearchItems: [],
+  globalSearchActiveIndex: -1,
+  playerProfileCache: new Map(),
+  playerProfileRequest: 0,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -289,6 +296,10 @@ const state = {
 const elements = {
   appLayout: document.querySelector("#fixtures"),
   headerDate: document.querySelector("#header-date"),
+  globalSearch: document.querySelector("#global-search"),
+  globalSearchInput: document.querySelector("#global-search-input"),
+  globalSearchClear: document.querySelector("#global-search-clear"),
+  globalSearchResults: document.querySelector("#global-search-results"),
   leagueFilters: document.querySelector("#league-filters"),
   dateStrip: document.querySelector("#date-strip"),
   datePicker: document.querySelector("#date-picker"),
@@ -404,6 +415,13 @@ document.addEventListener("error", (event) => {
   if (image.classList.contains("match-media-image")) {
     const card = image.closest(".match-media-card");
     if (card) card.hidden = true;
+    return;
+  }
+  if (image.classList.contains("global-search-avatar-img")
+    || image.classList.contains("player-dialog-headshot-img")) {
+    image.hidden = true;
+    const fallback = image.nextElementSibling;
+    if (fallback) fallback.hidden = false;
     return;
   }
   if (!image.classList.contains("club-badge-image")) return;
@@ -4487,6 +4505,571 @@ document.querySelector(".player-dialog-close").addEventListener("click", () => {
 state.playerDialog.addEventListener("click", (event) => {
   if (event.target === state.playerDialog) state.playerDialog.close();
 });
+state.playerDialogBody.addEventListener("click", (event) => {
+  const clubBtn = event.target.closest("[data-open-player-club]");
+  if (!clubBtn) return;
+  const teamId = clubBtn.dataset.openPlayerClub;
+  const teamName = clubBtn.dataset.teamName || "Club";
+  const leagueId = clubBtn.dataset.leagueId || "eng.1";
+  const teamLogo = clubBtn.dataset.teamLogo || "";
+  if (!teamId) return;
+  state.playerDialog.close();
+  openTeamHub({
+    teamId,
+    teamName,
+    leagueId,
+    teamLogos: teamLogo ? [{ href: teamLogo, rel: ["default"] }] : [],
+    teamLogo
+  });
+});
+
+function safeHttpsUrl(value) {
+  return typeof value === "string" && /^https:\/\/[a-z0-9.-]+\/.+/i.test(value) ? value : "";
+}
+
+function nameInitials(name) {
+  const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function formatLeagueLabel(slug, fallback = "") {
+  const raw = String(slug || "").trim().toLowerCase();
+  if (raw) {
+    const match = state.competitions.find((c) =>
+      String(c.id || "").toLowerCase() === raw
+      || String(c.apiSlug || "").toLowerCase() === raw
+    );
+    if (match && match.name) return match.name;
+    const cleaned = raw
+      .replace(/^espn-/, "")
+      .replace(/[._-]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    if (cleaned && cleaned !== "All" && !/^\d+$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return fallback || "Soccer";
+}
+
+function getLocalSearchResults(query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return { teams: [], players: [], leagues: [] };
+
+  const matchedLeagues = state.competitions
+    .filter((c) => c && c.id !== "all")
+    .filter((c) => `${c.name || ""} ${c.country || ""} ${c.mark || ""}`.toLowerCase().includes(q))
+    .slice(0, 4)
+    .map((c) => ({
+      kind: "league",
+      id: String(c.id),
+      name: c.name || "League",
+      subtitle: c.country || "Competition",
+      badge: resolveLeagueBadge(c)
+    }));
+
+  const seenTeamIds = new Set();
+  const matchedTeams = [];
+  for (const match of state.matches) {
+    for (const team of [match.home, match.away]) {
+      if (!team || !team.id) continue;
+      const id = String(team.id);
+      if (seenTeamIds.has(id)) continue;
+      const teamName = team.displayName || team.name || "";
+      if (!teamName.toLowerCase().includes(q)) continue;
+      seenTeamIds.add(id);
+      matchedTeams.push({
+        kind: "team",
+        id,
+        name: teamName,
+        leagueSlug: String((match.league && (match.league.apiSlug || match.league.id)) || "eng.1").toLowerCase(),
+        subtitle: (match.league && match.league.name) || "Club",
+        logos: Array.isArray(team.logos) ? team.logos : [],
+        logo: teamLogo(team)
+      });
+      if (matchedTeams.length >= 4) break;
+    }
+    if (matchedTeams.length >= 4) break;
+  }
+
+  return { teams: matchedTeams, players: [], leagues: matchedLeagues };
+}
+
+function mapEspnSearchPayload(data) {
+  const rawItems = data && Array.isArray(data.items) ? data.items : [];
+  const teams = [];
+  const players = [];
+  const seen = new Set();
+
+  for (const item of rawItems) {
+    if (!item || item.sport !== "soccer" || !item.id) continue;
+    if (item.type === "team") {
+      const key = `team:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const logos = Array.isArray(item.logos) ? item.logos : [];
+      const logo = logos[0] && logos[0].href ? safeHttpsUrl(logos[0].href) : "";
+      const leagueSlug = String(item.defaultLeagueSlug || item.league || "eng.1").toLowerCase();
+      teams.push({
+        kind: "team",
+        id: String(item.id),
+        name: item.displayName || item.name || "Club",
+        leagueSlug,
+        subtitle: formatLeagueLabel(leagueSlug, item.label || "Soccer Club"),
+        logos,
+        logo
+      });
+    } else if (item.type === "player") {
+      const key = `player:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const relTeam = Array.isArray(item.teamRelationships)
+        && item.teamRelationships[0]
+        && item.teamRelationships[0].core;
+      const teamLogos = relTeam && Array.isArray(relTeam.logos) ? relTeam.logos : [];
+      const teamLogoUrl = teamLogos[0] && teamLogos[0].href ? safeHttpsUrl(teamLogos[0].href) : "";
+      const leagueSlug = String(item.defaultLeagueSlug || item.league || "eng.1").toLowerCase();
+      const position = (item.position && (item.position.displayName || item.position.name)) || "";
+      const jersey = item.jersey ? String(item.jersey) : "";
+      const teamName = relTeam ? (relTeam.displayName || relTeam.name || "") : "";
+      players.push({
+        kind: "player",
+        id: String(item.id),
+        name: item.displayName || item.shortName || "Player",
+        jersey,
+        position,
+        headshot: safeHttpsUrl(item.headshot && item.headshot.href),
+        teamId: relTeam && relTeam.id ? String(relTeam.id) : "",
+        teamName,
+        teamLogos,
+        teamLogo: teamLogoUrl,
+        leagueSlug,
+        subtitle: [teamName, position, jersey ? `#${jersey}` : ""].filter(Boolean).join(" · ")
+          || item.label
+          || "Soccer Player"
+      });
+    }
+  }
+
+  return { teams, players };
+}
+
+async function fetchGlobalSearchResults(query) {
+  const key = query.trim().toLowerCase();
+  if (state.globalSearchCache.has(key)) return state.globalSearchCache.get(key);
+  const url = `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(query.trim())}&limit=16&mode=prefix&lang=en&region=us&type=player,team`;
+  const data = await fetchJson(url);
+  const mapped = mapEspnSearchPayload(data);
+  state.globalSearchCache.set(key, mapped);
+  if (state.globalSearchCache.size > 60) {
+    state.globalSearchCache.delete(state.globalSearchCache.keys().next().value);
+  }
+  return mapped;
+}
+
+function mergeGlobalSearchResults(local, remote) {
+  const teams = [];
+  const seenTeams = new Set();
+  for (const t of [...(remote.teams || []), ...(local.teams || [])]) {
+    if (!t || !t.id || seenTeams.has(t.id)) continue;
+    seenTeams.add(t.id);
+    teams.push(t);
+    if (teams.length >= 6) break;
+  }
+
+  const players = (remote.players || []).slice(0, 6);
+  const matchedLeagues = (local.leagues || []).slice(0, 4);
+  return { teams, players, leagues: matchedLeagues };
+}
+
+function closeGlobalSearch() {
+  if (!elements.globalSearchResults || !elements.globalSearchInput) return;
+  elements.globalSearchResults.hidden = true;
+  elements.globalSearchInput.setAttribute("aria-expanded", "false");
+  state.globalSearchActiveIndex = -1;
+}
+
+function updateGlobalSearchActive() {
+  if (!elements.globalSearchResults) return;
+  const rows = elements.globalSearchResults.querySelectorAll(".global-search-item");
+  rows.forEach((row, idx) => {
+    const isActive = idx === state.globalSearchActiveIndex;
+    row.classList.toggle("active", isActive);
+    row.setAttribute("aria-selected", String(isActive));
+    if (isActive) row.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function renderSearchResultRow(item, flatIndex) {
+  let avatarHtml = "";
+  let tagText = "";
+  if (item.kind === "team") {
+    const imgSrc = safeHttpsUrl(item.logo);
+    avatarHtml = `<span class="global-search-avatar global-search-avatar--club" aria-hidden="true">
+      ${imgSrc ? `<img class="global-search-avatar-img" src="${escapeHtml(imgSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      <span class="global-search-avatar-fallback"${imgSrc ? " hidden" : ""}>${escapeHtml(nameInitials(item.name))}</span>
+    </span>`;
+    tagText = "Club ↗";
+  } else if (item.kind === "player") {
+    const imgSrc = safeHttpsUrl(item.headshot);
+    avatarHtml = `<span class="global-search-avatar global-search-avatar--player" aria-hidden="true">
+      ${imgSrc ? `<img class="global-search-avatar-img" src="${escapeHtml(imgSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      <span class="global-search-avatar-fallback"${imgSrc ? " hidden" : ""}>${escapeHtml(nameInitials(item.name))}</span>
+    </span>`;
+    tagText = "Player ↗";
+  } else {
+    avatarHtml = `<span class="global-search-avatar global-search-avatar--league" aria-hidden="true">
+      <img class="global-search-avatar-img" src="${escapeHtml(item.badge)}" alt="" loading="lazy">
+      <span class="global-search-avatar-fallback" hidden>${escapeHtml(nameInitials(item.name))}</span>
+    </span>`;
+    tagText = "League";
+  }
+
+  return `<button class="global-search-item" type="button" role="option" aria-selected="false" data-search-index="${flatIndex}">
+    ${avatarHtml}
+    <span class="global-search-copy">
+      <strong>${escapeHtml(item.name)}</strong>
+      <small>${escapeHtml(item.subtitle)}</small>
+    </span>
+    <span class="global-search-tag global-search-tag--${escapeHtml(item.kind)}">${tagText}</span>
+  </button>`;
+}
+
+function renderGlobalSearchDropdown({ query, teams = [], players = [], leagues: matchedLeagues = [], loading = false, error = "" }) {
+  if (!elements.globalSearchResults || !elements.globalSearchInput) return;
+  const flat = [];
+  const sections = [];
+
+  if (teams.length) {
+    sections.push(`<div class="global-search-group">
+      <p class="global-search-group-title">Teams &amp; Clubs</p>
+      ${teams.map((item) => renderSearchResultRow(item, flat.push(item) - 1)).join("")}
+    </div>`);
+  }
+  if (players.length) {
+    sections.push(`<div class="global-search-group">
+      <p class="global-search-group-title">Players</p>
+      ${players.map((item) => renderSearchResultRow(item, flat.push(item) - 1)).join("")}
+    </div>`);
+  }
+  if (matchedLeagues.length) {
+    sections.push(`<div class="global-search-group">
+      <p class="global-search-group-title">Leagues &amp; Competitions</p>
+      ${matchedLeagues.map((item) => renderSearchResultRow(item, flat.push(item) - 1)).join("")}
+    </div>`);
+  }
+
+  state.globalSearchItems = flat;
+  state.globalSearchActiveIndex = -1;
+
+  if (!sections.length) {
+    if (loading) {
+      elements.globalSearchResults.innerHTML = `<div class="global-search-status">Searching teams &amp; players worldwide…</div>`;
+    } else if (error) {
+      elements.globalSearchResults.innerHTML = `<div class="global-search-status">${escapeHtml(error)}</div>`;
+    } else {
+      elements.globalSearchResults.innerHTML = `<div class="global-search-status">No teams or players found for “${escapeHtml(query)}”.</div>`;
+    }
+  } else {
+    const footer = loading
+      ? `<div class="global-search-status global-search-status--inline">Searching worldwide…</div>`
+      : error
+        ? `<div class="global-search-status global-search-status--inline">${escapeHtml(error)}</div>`
+        : "";
+    elements.globalSearchResults.innerHTML = sections.join("") + footer;
+  }
+
+  elements.globalSearchResults.hidden = false;
+  elements.globalSearchInput.setAttribute("aria-expanded", "true");
+}
+
+function selectGlobalSearchItem(item) {
+  if (!item) return;
+  closeGlobalSearch();
+  if (elements.globalSearchInput) elements.globalSearchInput.blur();
+
+  if (item.kind === "team") {
+    openTeamHub({
+      teamId: item.id,
+      teamName: item.name,
+      leagueId: item.leagueSlug || "eng.1",
+      teamLogos: item.logos || [],
+      teamLogo: item.logo || ""
+    });
+    return;
+  }
+  if (item.kind === "league") {
+    state.detailMatchId = null;
+    state.teamDetail = null;
+    state.selectedLeague = item.id;
+    document.querySelectorAll(".league-filter").forEach((filter) => {
+      filter.classList.toggle("selected", filter.dataset.league === state.selectedLeague);
+    });
+    renderPage();
+    if (state.page === "stats") loadLeagueStats();
+    else if (state.page === "standings") loadStandings();
+    return;
+  }
+  if (item.kind === "player") {
+    openGlobalPlayerDialog(item);
+  }
+}
+
+function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, error) {
+  const athlete = (bioData && bioData.athlete) || {};
+  const displayName = athlete.displayName || item.name || "Player";
+  const headshotUrl = safeHttpsUrl((athlete.headshot && athlete.headshot.href) || item.headshot);
+  const teamObj = athlete.team || {};
+  const teamId = String(teamObj.id || item.teamId || "");
+  const teamName = teamObj.displayName || teamObj.name || item.teamName || "";
+  const teamLogoUrl = safeHttpsUrl(
+    (Array.isArray(teamObj.logos) && teamObj.logos[0] && teamObj.logos[0].href)
+    || item.teamLogo
+  );
+  const leagueSlug = String(item.leagueSlug || (teamObj.defaultLeague && teamObj.defaultLeague.slug) || "eng.1").toLowerCase();
+  const position = (athlete.position && (athlete.position.displayName || athlete.position.name)) || item.position || "";
+  const jersey = athlete.jersey || item.jersey || "";
+  const nationality = athlete.citizenship || (athlete.birthPlace && athlete.birthPlace.country) || "";
+  const age = athlete.age != null ? `${athlete.age} yrs` : "";
+  const height = athlete.displayHeight || "";
+  const weight = athlete.displayWeight || "";
+
+  const metaPills = [
+    teamName ? { name: "Club", value: teamName } : null,
+    position ? { name: "Position", value: position } : null,
+    jersey ? { name: "Shirt #", value: `#${jersey}` } : null,
+    nationality ? { name: "Nationality", value: nationality } : null,
+    age ? { name: "Age", value: age } : null,
+    height ? { name: "Height", value: height } : null,
+    weight ? { name: "Weight", value: weight } : null
+  ].filter(Boolean);
+
+  const clubButtonHtml = teamId
+    ? `<button class="tool-btn player-club-cta" type="button" data-open-player-club="${escapeHtml(teamId)}" data-team-name="${escapeHtml(teamName || "Club")}" data-league-id="${escapeHtml(leagueSlug)}" data-team-logo="${escapeHtml(teamLogoUrl)}">🏟️ Open ${escapeHtml(teamName || "Club")} Hub →</button>`
+    : "";
+
+  const statsObj = overviewData && overviewData.statistics;
+  let statsHtml = "";
+  if (loading) {
+    statsHtml = `<p class="detail-empty">Loading career &amp; season stats…</p>`;
+  } else if (error) {
+    statsHtml = `<p class="detail-empty">${escapeHtml(error)}</p>`;
+  } else if (statsObj && Array.isArray(statsObj.splits) && statsObj.splits.length && Array.isArray(statsObj.labels)) {
+    const labels = statsObj.labels;
+    const preferredOrder = ["STRT", "APP", "GP", "G", "A", "SHOT", "SOG", "YC", "RC", "SV", "GA", "CS"];
+    const colIndices = [];
+    for (const code of preferredOrder) {
+      const idx = labels.indexOf(code);
+      if (idx !== -1 && !colIndices.includes(idx)) colIndices.push(idx);
+    }
+    if (!colIndices.length) {
+      for (let i = 0; i < Math.min(labels.length, 6); i += 1) colIndices.push(i);
+    }
+    const chosenIndices = colIndices.slice(0, 7);
+    const displayNames = Array.isArray(statsObj.displayNames) ? statsObj.displayNames : labels;
+
+    statsHtml = `<div class="player-splits-wrap">
+      <table class="player-splits-table">
+        <thead>
+          <tr>
+            <th>Competition</th>
+            ${chosenIndices.map((idx) => `<th title="${escapeHtml(displayNames[idx] || labels[idx])}">${escapeHtml(labels[idx])}</th>`).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${statsObj.splits.map((split) => `
+            <tr>
+              <td>${escapeHtml(split.displayName || "Season")}</td>
+              ${chosenIndices.map((idx) => `<td>${escapeHtml(Array.isArray(split.stats) && split.stats[idx] != null ? split.stats[idx] : "—")}</td>`).join("")}
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>`;
+  } else {
+    statsHtml = `<p class="detail-empty">Season stats are not available for this player right now.</p>`;
+  }
+
+  return `
+    <div class="player-dialog-hero">
+      <span class="player-dialog-headshot" aria-hidden="true">
+        ${headshotUrl ? `<img class="player-dialog-headshot-img" src="${escapeHtml(headshotUrl)}" alt="${escapeHtml(displayName)}" referrerpolicy="no-referrer">` : ""}
+        <span class="player-dialog-headshot-fallback"${headshotUrl ? " hidden" : ""}>${escapeHtml(nameInitials(displayName))}</span>
+      </span>
+      <div class="player-dialog-hero-copy">
+        <p class="player-detail-kicker">${escapeHtml(teamName || formatLeagueLabel(leagueSlug, "Worldwide Football"))}</p>
+        <h2 id="player-dialog-title">${escapeHtml(displayName)}</h2>
+        ${(position || jersey) ? `<p class="player-dialog-sub">${escapeHtml([position, jersey ? `#${jersey}` : ""].filter(Boolean).join(" · "))}</p>` : ""}
+      </div>
+    </div>
+    ${clubButtonHtml}
+    ${metaPills.length ? `<div class="player-bio-grid">
+      ${metaPills.map((m) => `<div class="player-bio-pill"><span>${escapeHtml(m.name)}</span><strong>${escapeHtml(m.value)}</strong></div>`).join("")}
+    </div>` : ""}
+    <h3 class="player-splits-title">Season &amp; competition stats</h3>
+    ${statsHtml}
+  `;
+}
+
+async function openGlobalPlayerDialog(item) {
+  if (!item || !item.id || !state.playerDialog || !state.playerDialogBody) return;
+  const reqId = ++state.playerProfileRequest;
+  const cached = state.playerProfileCache.get(item.id);
+  if (cached) {
+    state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, cached.bio, cached.overview, false, "");
+    if (!state.playerDialog.open) state.playerDialog.showModal();
+    return;
+  }
+
+  state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, true, "");
+  if (!state.playerDialog.open) state.playerDialog.showModal();
+
+  try {
+    const [bioRes, overviewRes] = await Promise.allSettled([
+      fetchJson(`https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/${encodeURIComponent(item.id)}`),
+      fetchJson(`https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/${encodeURIComponent(item.id)}/overview`)
+    ]);
+    if (reqId !== state.playerProfileRequest) return;
+    const bio = bioRes.status === "fulfilled" ? bioRes.value : null;
+    const overview = overviewRes.status === "fulfilled" ? overviewRes.value : null;
+    if (bio || overview) {
+      state.playerProfileCache.set(item.id, { bio, overview });
+      state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, bio, overview, false, "");
+    } else {
+      state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, false, "Could not load player stats right now.");
+    }
+  } catch {
+    if (reqId !== state.playerProfileRequest) return;
+    state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, false, "Could not load player stats right now.");
+  }
+}
+
+function wireGlobalSearchEvents() {
+  if (!elements.globalSearchInput || !elements.globalSearchResults || !elements.globalSearch) return;
+
+  const runSearch = async (rawQuery) => {
+    const query = rawQuery.trim();
+    if (elements.globalSearchClear) elements.globalSearchClear.hidden = !query;
+    if (!query) {
+      state.globalSearchRequest += 1;
+      closeGlobalSearch();
+      return;
+    }
+
+    const local = getLocalSearchResults(query);
+    const localCount = local.teams.length + local.leagues.length;
+    const cached = state.globalSearchCache.get(query.toLowerCase());
+    if (cached) {
+      renderGlobalSearchDropdown({ query, ...mergeGlobalSearchResults(local, cached), loading: false });
+      return;
+    }
+
+    if (query.length < 2) {
+      renderGlobalSearchDropdown({ query, ...local, loading: false });
+      return;
+    }
+
+    renderGlobalSearchDropdown({
+      query,
+      ...local,
+      loading: true
+    });
+
+    const reqId = ++state.globalSearchRequest;
+    try {
+      const remote = await fetchGlobalSearchResults(query);
+      if (reqId !== state.globalSearchRequest) return;
+      renderGlobalSearchDropdown({
+        query,
+        ...mergeGlobalSearchResults(local, remote),
+        loading: false
+      });
+    } catch {
+      if (reqId !== state.globalSearchRequest) return;
+      renderGlobalSearchDropdown({
+        query,
+        ...local,
+        loading: false,
+        error: localCount ? "Live worldwide search is temporarily unavailable — showing loaded results." : "Live search is temporarily unavailable right now."
+      });
+    }
+  };
+
+  elements.globalSearchInput.addEventListener("input", () => {
+    const value = elements.globalSearchInput.value;
+    if (elements.globalSearchClear) elements.globalSearchClear.hidden = !value.trim();
+    window.clearTimeout(state.globalSearchTimer);
+    if (!value.trim()) {
+      state.globalSearchRequest += 1;
+      closeGlobalSearch();
+      return;
+    }
+    state.globalSearchTimer = window.setTimeout(() => runSearch(value), 220);
+  });
+
+  elements.globalSearchInput.addEventListener("focus", () => {
+    if (elements.globalSearchInput.value.trim()) {
+      runSearch(elements.globalSearchInput.value);
+    }
+  });
+
+  elements.globalSearchInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeGlobalSearch();
+      elements.globalSearchInput.blur();
+      return;
+    }
+    if (!state.globalSearchItems.length || elements.globalSearchResults.hidden) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      state.globalSearchActiveIndex = (state.globalSearchActiveIndex + 1) % state.globalSearchItems.length;
+      updateGlobalSearchActive();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      state.globalSearchActiveIndex = state.globalSearchActiveIndex <= 0
+        ? state.globalSearchItems.length - 1
+        : state.globalSearchActiveIndex - 1;
+      updateGlobalSearchActive();
+    } else if (event.key === "Enter" && state.globalSearchActiveIndex >= 0) {
+      event.preventDefault();
+      selectGlobalSearchItem(state.globalSearchItems[state.globalSearchActiveIndex]);
+    }
+  });
+
+  elements.globalSearchResults.addEventListener("click", (event) => {
+    const row = event.target.closest("[data-search-index]");
+    if (!row) return;
+    const idx = Number(row.dataset.searchIndex);
+    selectGlobalSearchItem(state.globalSearchItems[idx]);
+  });
+
+  if (elements.globalSearchClear) {
+    elements.globalSearchClear.addEventListener("click", () => {
+      elements.globalSearchInput.value = "";
+      elements.globalSearchClear.hidden = true;
+      state.globalSearchRequest += 1;
+      closeGlobalSearch();
+      elements.globalSearchInput.focus();
+    });
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!elements.globalSearch.contains(event.target)) {
+      closeGlobalSearch();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || (document.activeElement && document.activeElement.isContentEditable)) return;
+    event.preventDefault();
+    elements.globalSearchInput.focus();
+  });
+}
+
+wireGlobalSearchEvents();
 
 if (elements.calendarDialogClose) {
   elements.calendarDialogClose.addEventListener("click", () => {

@@ -10,9 +10,9 @@
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png?v=2">
     <link rel="shortcut icon" href="favicon.ico?v=2">
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2">
-    <link rel="stylesheet" href="style.css?v=5">
-    <script src="supabase-config.js?v=5" defer></script>
-    <script src="app.js?v=5" defer></script>
+    <link rel="stylesheet" href="style.css?v=6">
+    <script src="supabase-config.js?v=6" defer></script>
+    <script src="app.js?v=6" defer></script>
   </head>
   <body>
     <aside class="top-advert" id="top-advert" aria-label="Sponsored advertisement" hidden>
@@ -65,6 +65,24 @@
 
       <section class="content">
         <aside class="site-announcement" id="site-announcement" aria-live="polite" hidden></aside>
+        <div class="global-search" id="global-search">
+          <div class="global-search-box">
+            <span class="global-search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              id="global-search-input"
+              class="global-search-input"
+              placeholder="Search any team, player, or league worldwide… (e.g. Arsenal, Messi, Yamal)"
+              autocomplete="off"
+              aria-label="Search any soccer team, player, or league worldwide"
+              aria-controls="global-search-results"
+              aria-expanded="false"
+            >
+            <button class="global-search-clear" id="global-search-clear" type="button" aria-label="Clear search" hidden>×</button>
+            <kbd class="global-search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <div class="global-search-results" id="global-search-results" role="listbox" aria-label="Global search results" hidden></div>
+        </div>
         <div class="content-heading">
           <div>
             <p class="section-kicker">FOOTBALL / FIXTURES</p>
@@ -98,7 +116,7 @@
               <label class="search-box">
                 <span class="sr-only">Search teams or leagues</span>
                 <span aria-hidden="true">⌕</span>
-                <input type="search" id="search-input" placeholder="Search" autocomplete="off">
+                <input type="search" id="search-input" placeholder="Filter list" autocomplete="off">
               </label>
               <button class="favorites-toggle" id="favorites-toggle" type="button" aria-pressed="false" aria-label="Show favorite matches">☆</button>
             </div>

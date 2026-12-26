@@ -444,7 +444,7 @@ h1 { font-size: 36px; }
 .player-name-button { padding: 0; border: 0; background: transparent; color: var(--text); cursor: pointer; font: inherit; text-align: left; }
 .player-name-button:hover { color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
 .player-name-button span { color: var(--green); font-size: 10px; }
-.player-dialog { width: min(520px, calc(100% - 28px)); max-height: min(760px, calc(100% - 36px)); padding: 0; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }
+.player-dialog { width: min(620px, calc(100% - 24px)); max-height: min(840px, calc(100% - 28px)); padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }
 .player-dialog::backdrop { background: rgb(0 0 0 / 72%); backdrop-filter: blur(3px); }
 .top-advert { position: relative; isolation: isolate; display: flex; align-items: center; width: min(1260px, calc(100% - 48px)); min-height: 104px; margin: 12px auto; overflow: hidden; border: 1px solid #45664a; border-radius: 8px; background: #202c22; }
 .top-advert-background, .popup-advert-background { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .32; }
@@ -2990,10 +2990,57 @@ h1 { font-size: 42px; }
 }
 
 .ai-summary {
-  margin: 0 0 10px;
-  color: #d4ddd5;
-  font-size: 13px;
-  line-height: 1.58;
+  margin: 0 0 12px;
+  color: #dce5dd;
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+
+.ai-toggle-btn {
+  padding: 3px 8px;
+  border: 1px solid #38443b;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #c8d2ca;
+  cursor: pointer;
+  font: 600 10px "DM Mono", monospace;
+  transition: border-color .15s ease, color .15s ease;
+}
+
+.ai-toggle-btn:hover {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.ai-deep-sections {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+
+.ai-deep-section {
+  padding: 11px 13px;
+  border: 1px solid rgba(139, 226, 138, 0.14);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.ai-deep-section h4 {
+  margin: 0 0 5px;
+  color: #a9eba7;
+  font: 600 12.5px "Space Grotesk", sans-serif;
+  letter-spacing: -0.01em;
+}
+
+.ai-deep-section p {
+  margin: 0;
+  color: #c7d2c8;
+  font-size: 12.8px;
+  line-height: 1.65;
+}
+
+.ai-briefing-card--compact .ai-deep-sections {
+  display: none;
 }
 
 .ai-highlights {

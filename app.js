@@ -4407,6 +4407,16 @@ function ensureTeamMatchInState(matchId) {
 
 if (elements.teamDetailContent) {
   elements.teamDetailContent.addEventListener("click", (event) => {
+    const aiToggleBtn = event.target.closest("[data-ai-toggle-compact]");
+    if (aiToggleBtn) {
+      const card = aiToggleBtn.closest(".ai-briefing-card");
+      if (card) {
+        const isCompact = card.classList.toggle("ai-briefing-card--compact");
+        aiToggleBtn.textContent = isCompact ? "▼ Full Report" : "▲ Compact";
+        aiToggleBtn.setAttribute("aria-expanded", String(!isCompact));
+      }
+      return;
+    }
     const aiRefreshBtn = event.target.closest("[data-ai-refresh-club]");
     if (aiRefreshBtn && state.teamDetail) {
       const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
@@ -4558,6 +4568,16 @@ state.playerDialog.addEventListener("click", (event) => {
   if (event.target === state.playerDialog) state.playerDialog.close();
 });
 state.playerDialogBody.addEventListener("click", (event) => {
+  const aiToggleBtn = event.target.closest("[data-ai-toggle-compact]");
+  if (aiToggleBtn) {
+    const card = aiToggleBtn.closest(".ai-briefing-card");
+    if (card) {
+      const isCompact = card.classList.toggle("ai-briefing-card--compact");
+      aiToggleBtn.textContent = isCompact ? "▼ Full Report" : "▲ Compact";
+      aiToggleBtn.setAttribute("aria-expanded", String(!isCompact));
+    }
+    return;
+  }
   const aiRefreshPlayerBtn = event.target.closest("[data-ai-refresh-player]");
   if (aiRefreshPlayerBtn && state.aiLastPlayerPayload) {
     const key = aiRefreshPlayerBtn.dataset.aiRefreshPlayer;
@@ -5058,6 +5078,10 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
     : briefing.engine === "openai" ? "OpenAI"
       : "90+ AI Scout";
   const highlights = Array.isArray(briefing.highlights) ? briefing.highlights : [];
+  const sections = Array.isArray(briefing.sections) ? briefing.sections : [];
+  const toggleBtn = sections.length
+    ? `<button class="ai-toggle-btn" type="button" data-ai-toggle-compact aria-expanded="true">▲ Compact</button>`
+    : "";
 
   return `
     <div class="ai-briefing-card">
@@ -5065,6 +5089,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
         <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
         <div class="ai-head-actions">
           <span class="ai-engine-pill">${escapeHtml(engineLabel)}</span>
+          ${toggleBtn}
           ${refreshBtn}
         </div>
       </div>
@@ -5073,10 +5098,18 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
         <strong class="ai-headline">${escapeHtml(briefing.headline || "")}</strong>
       </div>
       <p class="ai-summary">${escapeHtml(briefing.summary || "")}</p>
+      ${sections.length ? `<div class="ai-deep-sections">
+        ${sections.map((sec) => `
+          <div class="ai-deep-section">
+            <h4>${escapeHtml(sec.heading || "")}</h4>
+            <p>${escapeHtml(sec.body || "")}</p>
+          </div>
+        `).join("")}
+      </div>` : ""}
       ${highlights.length ? `<ul class="ai-highlights">
         ${highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}
       </ul>` : ""}
-      ${briefing.outlook ? `<div class="ai-outlook"><strong>What to watch:</strong> ${escapeHtml(briefing.outlook)}</div>` : ""}
+      ${briefing.outlook ? `<div class="ai-outlook"><strong>Bottom line:</strong> ${escapeHtml(briefing.outlook)}</div>` : ""}
     </div>
   `;
 }
@@ -5085,11 +5118,32 @@ function buildClubAiPayload(detail, entry, athletes) {
   const allEvents = getMergedTeamEvents(entry, detail.teamId);
   const completed = allEvents.filter((e) => e.state === "post").sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
   const upcoming = allEvents.filter((e) => e.state === "pre" || e.state === "in");
-  const lastFive = completed.slice(0, 5).reverse().map((ev) => ({
+  const lastEight = completed.slice(0, 8).reverse().map((ev) => ({
     result: ev.result || "",
     teamScore: Number(ev.teamScore) || 0,
     oppScore: Number(ev.oppScore) || 0,
+    isHome: Boolean(ev.isHome),
+    league: (ev.league && ev.league.name) || "",
     opponent: (ev.opponent && (ev.opponent.displayName || ev.opponent.shortDisplayName || ev.opponent.name)) || ""
+  }));
+  const tallyVenue = (matches) => {
+    const rec = { played: 0, wins: 0, draws: 0, losses: 0, gf: 0, ga: 0 };
+    for (const m of matches) {
+      rec.played += 1;
+      if (m.result === "W") rec.wins += 1;
+      else if (m.result === "L") rec.losses += 1;
+      else rec.draws += 1;
+      rec.gf += Number(m.teamScore) || 0;
+      rec.ga += Number(m.oppScore) || 0;
+    }
+    return rec;
+  };
+  const homeRecord = tallyVenue(completed.filter((ev) => ev.isHome));
+  const awayRecord = tallyVenue(completed.filter((ev) => !ev.isHome));
+  const upcomingMatches = upcoming.slice(0, 3).map((m) => ({
+    opponent: (m.opponent && (m.opponent.displayName || m.opponent.name)) || "Opponent",
+    isHome: Boolean(m.isHome),
+    league: (m.league && m.league.name) || detail.leagueName
   }));
   const next = upcoming[0] || null;
   const rows = state.standings.get(detail.leagueId) || [];
@@ -5111,7 +5165,10 @@ function buildClubAiPayload(detail, entry, athletes) {
   const topScorer = [...athletes].sort((a, b) => b.goals - a.goals || b.assists - a.assists)[0] || null;
   const topAssister = [...athletes].sort((a, b) => b.assists - a.assists || b.goals - a.goals)[0] || null;
   const topKeeper = [...athletes].filter((a) => a.group === "Goalkeepers").sort((a, b) => b.saves - a.saves || b.appearances - a.appearances)[0] || null;
-  const newsHeadline = entry.news && entry.news[0] && entry.news[0].headline ? String(entry.news[0].headline) : "";
+  const newsHeadlines = (entry.news || [])
+    .map((n) => n && n.headline ? String(n.headline) : "")
+    .filter(Boolean)
+    .slice(0, 3);
 
   return {
     id: `${detail.apiSlug}:${detail.teamId}`,
@@ -5130,7 +5187,10 @@ function buildClubAiPayload(detail, entry, athletes) {
     ppg: played > 0 ? (points / played).toFixed(2) : "",
     pointsToFirst: leaderPts !== null && row ? Math.max(0, leaderPts - points) : null,
     pointsAboveDrop: dropRow && row ? points - Number(dropRow.points) : null,
-    recentResults: lastFive,
+    homeRecord,
+    awayRecord,
+    recentResults: lastEight,
+    upcomingMatches,
     nextMatch: next ? {
       opponent: (next.opponent && (next.opponent.displayName || next.opponent.name)) || "Opponent",
       isHome: Boolean(next.isHome),
@@ -5140,7 +5200,9 @@ function buildClubAiPayload(detail, entry, athletes) {
     topAssister: topAssister && topAssister.assists > 0 ? { name: topAssister.name, assists: topAssister.assists } : null,
     topKeeper: topKeeper && topKeeper.saves > 0 ? { name: topKeeper.name, saves: topKeeper.saves } : null,
     avgAge,
-    headline: newsHeadline
+    squadSize: athletes.length || null,
+    headlines: newsHeadlines,
+    headline: newsHeadlines[0] || ""
   };
 }
 
@@ -5216,12 +5278,15 @@ function buildPlayerAiPayloadFromRoster(p, detail) {
     jersey: p.jersey || "",
     appearances: Number(p.appearances) || 0,
     starts: Math.max(0, (Number(p.appearances) || 0) - (Number(p.subIns) || 0)),
+    subIns: Number(p.subIns) || 0,
     goals: Number(p.goals) || 0,
     assists: Number(p.assists) || 0,
     shots: Number(p.shots) || 0,
     sot: Number(p.sot) || 0,
     saves: Number(p.saves) || 0,
     goalsConceded: Number(p.goalsConceded) || 0,
+    foulsSuffered: Number(p.foulsSuffered) || 0,
+    foulsCommitted: Number(p.foulsCommitted) || 0,
     yellowCards: Number(p.yellowCards) || 0,
     redCards: Number(p.redCards) || 0,
     splits: []
@@ -5242,6 +5307,8 @@ function buildPlayerAiPayloadFromMatch(player, match, ratingVal) {
     leagueName: (match.league && match.league.name) || "",
     position: player.position || "",
     jersey: player.number || "",
+    formation: player.formation || "",
+    appearance: player.starter ? "Starter" : (player.subbedIn ? "Substitute" : "Squad player"),
     rating: Number.isFinite(ratingVal) ? Number(ratingVal.toFixed(1)) : null,
     goals: readStat(/total\s*goals|^goals$/i),
     assists: readStat(/assist/i),
@@ -5259,9 +5326,23 @@ function buildLocalFallbackBriefing(kind, d) {
     const pts = Number(d.points) || 0;
     const rank = d.rank ? `#${d.rank}` : "active";
     return {
-      badge: d.rank === 1 ? "🏆 League Leaders" : "⚽ Club Snapshot",
-      headline: `${d.name || "Club"} in ${d.leagueName || "league action"}`,
-      summary: `${d.name || "This club"} currently sits ${rank}${d.played ? ` with ${pts} points from ${d.played} matches (${d.wins || 0}W-${d.draws || 0}D-${d.losses || 0}L)` : ""}.`,
+      badge: d.rank === 1 ? "🏆 League Leaders" : "⚽ Club Deep Dive",
+      headline: `Why ${d.name || "this club"} sit ${rank} in ${d.leagueName || "league action"}`,
+      summary: `${d.name || "This club"} currently hold ${rank}${d.played ? ` with ${pts} points from ${d.played} matches (${d.wins || 0}W-${d.draws || 0}D-${d.losses || 0}L)` : ""}.`,
+      sections: [
+        {
+          heading: "🔍 Why They Are In This Situation",
+          body: d.played && d.goalsFor != null && d.goalsAgainst != null
+            ? `${d.name || "This club"} have scored ${d.goalsFor} goals and conceded ${d.goalsAgainst}, which explains their current balance in the table.`
+            : `Live league form and consistency across both penalty boxes are driving ${d.name || "this club"}'s current position.`
+        },
+        {
+          heading: "📈 Recent Momentum",
+          body: d.recentResults && d.recentResults.length
+            ? `Across their last ${d.recentResults.length} matches (${d.recentResults.map((r) => r.result).join("")}), their momentum reflects how tightly they manage key moments.`
+            : "Stay tuned as recent completed fixtures build a fuller picture of momentum."
+        }
+      ],
       highlights: [
         d.topScorer ? `Top Scorer: ${d.topScorer.name} (${d.topScorer.goals}G).` : `League: ${d.leagueName || "Live fixtures"}.`,
         d.recentResults && d.recentResults.length ? `Recent form: ${d.recentResults.map((r) => r.result).join("")}.` : "Tracking live form and stats."
@@ -5272,9 +5353,19 @@ function buildLocalFallbackBriefing(kind, d) {
   }
   const ga = (Number(d.goals) || 0) + (Number(d.assists) || 0);
   return {
-    badge: d.context === "match" && Number(d.rating) >= 8 ? "🌟 Standout Game" : "⚽ Player Scout",
-    headline: `${d.name || "Player"} at ${d.teamName || "club"}`,
+    badge: d.context === "match" && Number(d.rating) >= 8 ? "🌟 Standout Game" : "⚽ Player Deep Dive",
+    headline: `Why ${d.name || "this player"} matters to ${d.teamName || "their club"}`,
     summary: `${d.name || "This player"} (${d.position || "player"}) has ${d.goals || 0} goals and ${d.assists || 0} assists${d.appearances ? ` in ${d.appearances} apps` : ""}.`,
+    sections: [
+      {
+        heading: "🔍 Why Their Form Looks Like This",
+        body: `Their ${ga} direct goal contribution${ga === 1 ? "" : "s"} and match involvement reflect their tactical role within ${d.teamName || "the squad"}.`
+      },
+      {
+        heading: "🧬 Career Stage & Role",
+        body: d.age ? `At ${d.age} years old, ${d.name || "this player"} continues shaping their influence across ${d.leagueName || "senior competition"}.` : `Their output continues to define their importance inside ${d.teamName || "the team"}.`
+      }
+    ],
     highlights: [
       `Goal Contributions: ${ga} total (${d.goals || 0}G, ${d.assists || 0}A).`,
       d.age ? `Age Profile: ${d.age} years old.` : `League: ${d.leagueName || "Active competition"}.`

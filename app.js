@@ -289,6 +289,9 @@ const state = {
   globalSearchActiveIndex: -1,
   playerProfileCache: new Map(),
   playerProfileRequest: 0,
+  aiCache: new Map(),
+  aiPending: new Set(),
+  aiLastPlayerPayload: null,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -2149,7 +2152,18 @@ function renderPlayerDetails(player, match) {
         <div class="player-detail-stat"><span>${escapeHtml(stat.name)}</span><strong>${escapeHtml(stat.value)}</strong></div>
       `).join("")}</div>`
     : `<p class="detail-empty">Individual match stats are not available for this player.</p>`;
+  state.playerProfileRequest += 1;
+  const aiSlotReqId = state.playerProfileRequest;
   const fotmobUrl = fotmobLeagueStatsUrls[match.league.espnId];
+  const aiInitialHtml = isMasked
+    ? `<div class="ai-briefing-card ai-briefing-card--masked">
+        <div class="ai-briefing-head">
+          <span class="ai-kicker">✨ AI Player Scout</span>
+          <span class="ai-engine-pill">Spoiler Shield</span>
+        </div>
+        <p class="ai-summary">AI match analysis is hidden while Spoiler Shield is ON so the match outcome isn’t spoiled.</p>
+      </div>`
+    : `<div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({ title: "AI Player Scout", loading: true })}</div>`;
   state.playerDialogBody.innerHTML = `
     <p class="player-detail-kicker">${escapeHtml(match.league.name)} · Match stats &amp; rating</p>
     <div class="player-dialog-title-row">
@@ -2160,12 +2174,18 @@ function renderPlayerDetails(player, match) {
     <div class="player-detail-meta">${details.map((item) => `
       <div><span>${escapeHtml(item.name)}</span><strong>${escapeHtml(item.value)}</strong></div>
     `).join("")}</div>
+    ${aiInitialHtml}
     <h3>Match performance</h3>
     ${stats}
     <p class="player-detail-source">Player match data and tactical rating computed from official match events.</p>
     ${fotmobUrl ? `<a class="player-fotmob-link" href="${fotmobUrl}" target="_blank" rel="noopener noreferrer">Browse ${escapeHtml(match.league.name)} player stats on FotMob ↗</a>` : ""}
   `;
   if (!state.playerDialog.open) state.playerDialog.showModal();
+  if (!isMasked) {
+    const matchPayload = buildPlayerAiPayloadFromMatch(player, match, ratingVal);
+    const cacheKey = `player:match:${match.id}:${player.id || player.name}`;
+    loadPlayerAiSlot(aiSlotReqId, cacheKey, matchPayload);
+  }
 }
 
 function openPlayerDetails(button) {
@@ -3310,6 +3330,10 @@ function openRosterPlayerDialog(athleteId, entry, detail) {
     { name: "Red cards", value: p.redCards }
   ].filter(Boolean);
 
+  state.playerProfileRequest += 1;
+  const aiSlotReqId = state.playerProfileRequest;
+  const aiCacheKey = `player:roster:${detail.teamId}:${p.id}`;
+  const existingAi = state.aiCache.get(aiCacheKey) || null;
   state.playerDialogBody.innerHTML = `
     <p class="player-detail-kicker">${escapeHtml(detail.leagueName)} · Season profile</p>
     <div class="player-dialog-title-row">
@@ -3320,6 +3344,7 @@ function openRosterPlayerDialog(athleteId, entry, detail) {
     <div class="player-detail-meta">${meta.map((item) => `
       <div><span>${escapeHtml(item.name)}</span><strong>${escapeHtml(item.value)}</strong></div>
     `).join("")}</div>
+    <div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({ title: "AI Player Scout", briefing: existingAi, loading: !existingAi, refreshAttr: `data-ai-refresh-player="${escapeHtml(aiCacheKey)}"` })}</div>
     <h3>Season statistics</h3>
     <div class="player-detail-stats">${seasonStats.map((stat) => `
       <div class="player-detail-stat"><span>${escapeHtml(stat.name)}</span><strong>${escapeHtml(stat.value)}</strong></div>
@@ -3327,6 +3352,8 @@ function openRosterPlayerDialog(athleteId, entry, detail) {
     <p class="player-detail-source">Current season league statistics.</p>
   `;
   if (!state.playerDialog.open) state.playerDialog.showModal();
+  const rosterPayload = buildPlayerAiPayloadFromRoster(p, detail);
+  loadPlayerAiSlot(aiSlotReqId, aiCacheKey, rosterPayload);
 }
 
 function renderTeamTableHtml(rows, activeTeamId, leagueId, showGoals = true) {
@@ -3459,9 +3486,25 @@ function renderTeamOverview(detail, entry, athletes) {
   ].filter(Boolean);
 
   const newsPreview = (entry.news || []).slice(0, 3);
+  const clubAiKey = `club:${detail.apiSlug}:${detail.teamId}`;
+  const clubAiBriefing = state.aiCache.get(clubAiKey) || null;
+  const clubAiLoading = !clubAiBriefing && (entry.loadingCore || state.aiPending.has(clubAiKey));
+  if (!clubAiBriefing && !entry.loadingCore && !state.aiPending.has(clubAiKey)) {
+    const clubPayload = buildClubAiPayload(detail, entry, athletes);
+    loadClubAiBriefing(detail, clubAiKey, clubPayload, false);
+  }
 
   return `
     <div class="team-overview-grid">
+      <section class="team-panel team-panel--wide ai-briefing-panel">
+        ${renderAiBriefingCard({
+          title: `AI Club Situation · ${detail.teamName}`,
+          briefing: clubAiBriefing,
+          loading: clubAiLoading,
+          refreshAttr: `data-ai-refresh-club="${escapeHtml(clubAiKey)}"`
+        })}
+      </section>
+
       <section class="team-panel team-panel--wide">
         <div class="team-panel-head">
           <h3>Recent form</h3>
@@ -4364,6 +4407,15 @@ function ensureTeamMatchInState(matchId) {
 
 if (elements.teamDetailContent) {
   elements.teamDetailContent.addEventListener("click", (event) => {
+    const aiRefreshBtn = event.target.closest("[data-ai-refresh-club]");
+    if (aiRefreshBtn && state.teamDetail) {
+      const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+      const athletes = ((entry.roster && Array.isArray(entry.roster.athletes)) ? entry.roster.athletes : []).map(parseAthleteSeasonStats);
+      const clubAiKey = aiRefreshBtn.dataset.aiRefreshClub;
+      const clubPayload = buildClubAiPayload(state.teamDetail, entry, athletes);
+      loadClubAiBriefing(state.teamDetail, clubAiKey, clubPayload, true);
+      return;
+    }
     const openTeam = event.target.closest("[data-open-team]");
     if (openTeam && openTeam.dataset.openTeam) {
       openTeamHub({
@@ -4506,6 +4558,14 @@ state.playerDialog.addEventListener("click", (event) => {
   if (event.target === state.playerDialog) state.playerDialog.close();
 });
 state.playerDialogBody.addEventListener("click", (event) => {
+  const aiRefreshPlayerBtn = event.target.closest("[data-ai-refresh-player]");
+  if (aiRefreshPlayerBtn && state.aiLastPlayerPayload) {
+    const key = aiRefreshPlayerBtn.dataset.aiRefreshPlayer;
+    if (state.aiLastPlayerPayload.key === key) {
+      loadPlayerAiSlot(state.playerProfileRequest, key, state.aiLastPlayerPayload.payload, true);
+    }
+    return;
+  }
   const clubBtn = event.target.closest("[data-open-player-club]");
   if (!clubBtn) return;
   const teamId = clubBtn.dataset.openPlayerClub;
@@ -4907,6 +4967,12 @@ function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, err
     ${metaPills.length ? `<div class="player-bio-grid">
       ${metaPills.map((m) => `<div class="player-bio-pill"><span>${escapeHtml(m.name)}</span><strong>${escapeHtml(m.value)}</strong></div>`).join("")}
     </div>` : ""}
+    <div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({
+      title: "AI Player Scout",
+      briefing: state.aiCache.get(`player:global:${item.id}`) || null,
+      loading: loading || !state.aiCache.get(`player:global:${item.id}`),
+      refreshAttr: `data-ai-refresh-player="${escapeHtml(`player:global:${item.id}`)}"`
+    })}</div>
     <h3 class="player-splits-title">Season &amp; competition stats</h3>
     ${statsHtml}
   `;
@@ -4915,10 +4981,13 @@ function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, err
 async function openGlobalPlayerDialog(item) {
   if (!item || !item.id || !state.playerDialog || !state.playerDialogBody) return;
   const reqId = ++state.playerProfileRequest;
+  const aiCacheKey = `player:global:${item.id}`;
   const cached = state.playerProfileCache.get(item.id);
   if (cached) {
     state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, cached.bio, cached.overview, false, "");
     if (!state.playerDialog.open) state.playerDialog.showModal();
+    const payload = buildPlayerAiPayloadFromGlobal(item, cached.bio, cached.overview);
+    loadPlayerAiSlot(reqId, aiCacheKey, payload);
     return;
   }
 
@@ -4936,12 +5005,371 @@ async function openGlobalPlayerDialog(item) {
     if (bio || overview) {
       state.playerProfileCache.set(item.id, { bio, overview });
       state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, bio, overview, false, "");
+      const payload = buildPlayerAiPayloadFromGlobal(item, bio, overview);
+      loadPlayerAiSlot(reqId, aiCacheKey, payload);
     } else {
       state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, false, "Could not load player stats right now.");
+      const payload = buildPlayerAiPayloadFromGlobal(item, null, null);
+      loadPlayerAiSlot(reqId, aiCacheKey, payload);
     }
   } catch {
     if (reqId !== state.playerProfileRequest) return;
     state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, false, "Could not load player stats right now.");
+    const payload = buildPlayerAiPayloadFromGlobal(item, null, null);
+    loadPlayerAiSlot(reqId, aiCacheKey, payload);
+  }
+}
+
+/* -------------------------------------------------------------------------
+   AI Club Situation & Player Scout Analyst
+   ------------------------------------------------------------------------- */
+function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
+  const refreshBtn = refreshAttr
+    ? `<button class="ai-refresh-btn" type="button" ${refreshAttr} title="Refresh AI briefing"${loading ? " disabled" : ""}>↻ Refresh</button>`
+    : "";
+
+  if (loading && !briefing) {
+    return `
+      <div class="ai-briefing-card">
+        <div class="ai-briefing-head">
+          <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
+          <span class="ai-engine-pill">Analyzing…</span>
+        </div>
+        <div class="ai-loading-pulse" aria-label="Generating AI briefing">
+          <span></span><span></span><span class="short"></span>
+        </div>
+      </div>
+    `;
+  }
+
+  if (!briefing) {
+    return `
+      <div class="ai-briefing-card">
+        <div class="ai-briefing-head">
+          <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
+          ${refreshBtn}
+        </div>
+        <p class="ai-summary">AI briefing is unavailable right now.</p>
+      </div>
+    `;
+  }
+
+  const engineLabel = briefing.engine === "gemini" ? "Gemini AI"
+    : briefing.engine === "openai" ? "OpenAI"
+      : "90+ AI Scout";
+  const highlights = Array.isArray(briefing.highlights) ? briefing.highlights : [];
+
+  return `
+    <div class="ai-briefing-card">
+      <div class="ai-briefing-head">
+        <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
+        <div class="ai-head-actions">
+          <span class="ai-engine-pill">${escapeHtml(engineLabel)}</span>
+          ${refreshBtn}
+        </div>
+      </div>
+      <div class="ai-situation-row">
+        <span class="ai-situation-pill">${escapeHtml(briefing.badge || "⚽ Insight")}</span>
+        <strong class="ai-headline">${escapeHtml(briefing.headline || "")}</strong>
+      </div>
+      <p class="ai-summary">${escapeHtml(briefing.summary || "")}</p>
+      ${highlights.length ? `<ul class="ai-highlights">
+        ${highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}
+      </ul>` : ""}
+      ${briefing.outlook ? `<div class="ai-outlook"><strong>What to watch:</strong> ${escapeHtml(briefing.outlook)}</div>` : ""}
+    </div>
+  `;
+}
+
+function buildClubAiPayload(detail, entry, athletes) {
+  const allEvents = getMergedTeamEvents(entry, detail.teamId);
+  const completed = allEvents.filter((e) => e.state === "post").sort((a, b) => Date.parse(b.date || 0) - Date.parse(a.date || 0));
+  const upcoming = allEvents.filter((e) => e.state === "pre" || e.state === "in");
+  const lastFive = completed.slice(0, 5).reverse().map((ev) => ({
+    result: ev.result || "",
+    teamScore: Number(ev.teamScore) || 0,
+    oppScore: Number(ev.oppScore) || 0,
+    opponent: (ev.opponent && (ev.opponent.displayName || ev.opponent.shortDisplayName || ev.opponent.name)) || ""
+  }));
+  const next = upcoming[0] || null;
+  const rows = state.standings.get(detail.leagueId) || [];
+  const row = rows.find((r) => String(r.teamId) === String(detail.teamId)) || null;
+  const sortedByRank = [...rows].sort((a, b) => (Number(a.rank) || 999) - (Number(b.rank) || 999));
+  const leaderPts = sortedByRank.length ? Number(sortedByRank[0].points) : null;
+  const dropRow = sortedByRank.length >= 3 ? sortedByRank[sortedByRank.length - 3] : null;
+  const recordItem = entry.team && entry.team.record && entry.team.record.items && entry.team.record.items[0];
+  const played = row ? Number(row.played) : teamRecordStatValue(recordItem, ["gamesPlayed"], 0);
+  const wins = row ? Number(row.wins) : teamRecordStatValue(recordItem, ["wins"], 0);
+  const draws = row ? Number(row.draws) : teamRecordStatValue(recordItem, ["ties"], 0);
+  const losses = row ? Number(row.losses) : teamRecordStatValue(recordItem, ["losses"], 0);
+  const points = row ? Number(row.points) : teamRecordStatValue(recordItem, ["points"], 0);
+  const goalsFor = row && row.goalsFor != null ? Number(row.goalsFor) : teamRecordStatValue(recordItem, ["pointsFor"], null);
+  const goalsAgainst = row && row.goalsAgainst != null ? Number(row.goalsAgainst) : teamRecordStatValue(recordItem, ["pointsAgainst"], null);
+  const ages = athletes.map((a) => a.age).filter((a) => Number.isFinite(a));
+  const avgAge = ages.length ? Number((ages.reduce((s, a) => s + a, 0) / ages.length).toFixed(1)) : null;
+
+  const topScorer = [...athletes].sort((a, b) => b.goals - a.goals || b.assists - a.assists)[0] || null;
+  const topAssister = [...athletes].sort((a, b) => b.assists - a.assists || b.goals - a.goals)[0] || null;
+  const topKeeper = [...athletes].filter((a) => a.group === "Goalkeepers").sort((a, b) => b.saves - a.saves || b.appearances - a.appearances)[0] || null;
+  const newsHeadline = entry.news && entry.news[0] && entry.news[0].headline ? String(entry.news[0].headline) : "";
+
+  return {
+    id: `${detail.apiSlug}:${detail.teamId}`,
+    name: detail.teamName || "Club",
+    leagueName: detail.leagueName || detail.apiSlug || "League",
+    rank: row ? Number(row.rank) : null,
+    totalTeams: rows.length || null,
+    played,
+    wins,
+    draws,
+    losses,
+    goalsFor,
+    goalsAgainst,
+    goalDifference: row ? String(row.goalDifference ?? "") : "",
+    points,
+    ppg: played > 0 ? (points / played).toFixed(2) : "",
+    pointsToFirst: leaderPts !== null && row ? Math.max(0, leaderPts - points) : null,
+    pointsAboveDrop: dropRow && row ? points - Number(dropRow.points) : null,
+    recentResults: lastFive,
+    nextMatch: next ? {
+      opponent: (next.opponent && (next.opponent.displayName || next.opponent.name)) || "Opponent",
+      isHome: Boolean(next.isHome),
+      league: (next.league && next.league.name) || detail.leagueName
+    } : null,
+    topScorer: topScorer && topScorer.goals > 0 ? { name: topScorer.name, goals: topScorer.goals } : null,
+    topAssister: topAssister && topAssister.assists > 0 ? { name: topAssister.name, assists: topAssister.assists } : null,
+    topKeeper: topKeeper && topKeeper.saves > 0 ? { name: topKeeper.name, saves: topKeeper.saves } : null,
+    avgAge,
+    headline: newsHeadline
+  };
+}
+
+function buildPlayerAiPayloadFromGlobal(item, bioData, overviewData) {
+  const athlete = (bioData && bioData.athlete) || {};
+  const teamObj = athlete.team || {};
+  const statsObj = overviewData && overviewData.statistics;
+  const labels = (statsObj && Array.isArray(statsObj.labels)) ? statsObj.labels : [];
+  const splits = (statsObj && Array.isArray(statsObj.splits)) ? statsObj.splits : [];
+
+  const sumByLabel = (codes) => {
+    for (const code of codes) {
+      const idx = labels.indexOf(code);
+      if (idx !== -1) {
+        return splits.reduce((sum, sp) => sum + (Number(sp && Array.isArray(sp.stats) ? sp.stats[idx] : 0) || 0), 0);
+      }
+    }
+    return 0;
+  };
+
+  const splitSummaries = splits.slice(0, 6).map((sp) => {
+    const readCode = (codes) => {
+      for (const code of codes) {
+        const idx = labels.indexOf(code);
+        if (idx !== -1 && Array.isArray(sp.stats) && sp.stats[idx] != null) return Number(sp.stats[idx]) || 0;
+      }
+      return 0;
+    };
+    return {
+      name: sp.displayName || "Competition",
+      goals: readCode(["G"]),
+      assists: readCode(["A"]),
+      apps: readCode(["STRT", "APP", "GP"])
+    };
+  });
+
+  const starts = sumByLabel(["STRT"]);
+  const apps = sumByLabel(["APP", "GP"]) || starts;
+  return {
+    id: String(item.id || ""),
+    context: "global",
+    name: athlete.displayName || item.name || "Player",
+    teamName: teamObj.displayName || teamObj.name || item.teamName || "",
+    leagueName: formatLeagueLabel(item.leagueSlug || (teamObj.defaultLeague && teamObj.defaultLeague.slug), "Worldwide Football"),
+    position: (athlete.position && (athlete.position.displayName || athlete.position.name)) || item.position || "",
+    age: athlete.age != null ? Number(athlete.age) : null,
+    nationality: athlete.citizenship || (athlete.birthPlace && athlete.birthPlace.country) || "",
+    jersey: athlete.jersey || item.jersey || "",
+    appearances: apps,
+    starts,
+    goals: sumByLabel(["G"]),
+    assists: sumByLabel(["A"]),
+    shots: sumByLabel(["SHOT"]),
+    sot: sumByLabel(["SOG"]),
+    saves: sumByLabel(["SV"]),
+    goalsConceded: sumByLabel(["GA"]),
+    yellowCards: sumByLabel(["YC"]),
+    redCards: sumByLabel(["RC"]),
+    splits: splitSummaries
+  };
+}
+
+function buildPlayerAiPayloadFromRoster(p, detail) {
+  return {
+    id: String(p.id || p.name || ""),
+    context: "season",
+    name: p.name || "Player",
+    teamName: detail.teamName || "",
+    leagueName: detail.leagueName || "",
+    position: p.position || "",
+    age: Number.isFinite(p.age) ? p.age : null,
+    nationality: p.citizenship || "",
+    jersey: p.jersey || "",
+    appearances: Number(p.appearances) || 0,
+    starts: Math.max(0, (Number(p.appearances) || 0) - (Number(p.subIns) || 0)),
+    goals: Number(p.goals) || 0,
+    assists: Number(p.assists) || 0,
+    shots: Number(p.shots) || 0,
+    sot: Number(p.sot) || 0,
+    saves: Number(p.saves) || 0,
+    goalsConceded: Number(p.goalsConceded) || 0,
+    yellowCards: Number(p.yellowCards) || 0,
+    redCards: Number(p.redCards) || 0,
+    splits: []
+  };
+}
+
+function buildPlayerAiPayloadFromMatch(player, match, ratingVal) {
+  const readStat = (pattern) => {
+    const list = Array.isArray(player.stats) ? player.stats : [];
+    const hit = list.find((s) => s && pattern.test(String(s.name || "")));
+    return hit ? Number(String(hit.value).replace(/[^0-9.-]/g, "")) || 0 : 0;
+  };
+  return {
+    id: String(player.id || player.name || ""),
+    context: "match",
+    name: player.name || "Player",
+    teamName: player.team || "",
+    leagueName: (match.league && match.league.name) || "",
+    position: player.position || "",
+    jersey: player.number || "",
+    rating: Number.isFinite(ratingVal) ? Number(ratingVal.toFixed(1)) : null,
+    goals: readStat(/total\s*goals|^goals$/i),
+    assists: readStat(/assist/i),
+    shots: readStat(/^total\s*shots$|^shots$/i),
+    sot: readStat(/on\s*target|on\s*goal/i),
+    saves: readStat(/save/i),
+    yellowCards: readStat(/yellow/i),
+    redCards: readStat(/red/i),
+    matchSummary: `${match.home.displayName || match.home.name} vs ${match.away.displayName || match.away.name} (${match.league.name})`
+  };
+}
+
+function buildLocalFallbackBriefing(kind, d) {
+  if (kind === "club") {
+    const pts = Number(d.points) || 0;
+    const rank = d.rank ? `#${d.rank}` : "active";
+    return {
+      badge: d.rank === 1 ? "🏆 League Leaders" : "⚽ Club Snapshot",
+      headline: `${d.name || "Club"} in ${d.leagueName || "league action"}`,
+      summary: `${d.name || "This club"} currently sits ${rank}${d.played ? ` with ${pts} points from ${d.played} matches (${d.wins || 0}W-${d.draws || 0}D-${d.losses || 0}L)` : ""}.`,
+      highlights: [
+        d.topScorer ? `Top Scorer: ${d.topScorer.name} (${d.topScorer.goals}G).` : `League: ${d.leagueName || "Live fixtures"}.`,
+        d.recentResults && d.recentResults.length ? `Recent form: ${d.recentResults.map((r) => r.result).join("")}.` : "Tracking live form and stats."
+      ],
+      outlook: d.nextMatch ? `Next up: ${d.nextMatch.isHome ? "home vs" : "away at"} ${d.nextMatch.opponent}.` : "Stay tuned for upcoming fixtures.",
+      engine: "90+ AI Scout"
+    };
+  }
+  const ga = (Number(d.goals) || 0) + (Number(d.assists) || 0);
+  return {
+    badge: d.context === "match" && Number(d.rating) >= 8 ? "🌟 Standout Game" : "⚽ Player Scout",
+    headline: `${d.name || "Player"} at ${d.teamName || "club"}`,
+    summary: `${d.name || "This player"} (${d.position || "player"}) has ${d.goals || 0} goals and ${d.assists || 0} assists${d.appearances ? ` in ${d.appearances} apps` : ""}.`,
+    highlights: [
+      `Goal Contributions: ${ga} total (${d.goals || 0}G, ${d.assists || 0}A).`,
+      d.age ? `Age Profile: ${d.age} years old.` : `League: ${d.leagueName || "Active competition"}.`
+    ],
+    outlook: `Watch ${d.name || "them"} closely in ${d.teamName || "their club"}'s next fixture.`,
+    engine: "90+ AI Scout"
+  };
+}
+
+async function requestAiBriefing(cacheKey, kind, payload, force = false) {
+  if (!force && state.aiCache.has(cacheKey)) return state.aiCache.get(cacheKey);
+  if (location.protocol === "file:") {
+    const fallback = buildLocalFallbackBriefing(kind, payload);
+    state.aiCache.set(cacheKey, fallback);
+    return fallback;
+  }
+  const resp = await fetch("/api/ai-analyst", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, data: payload, refresh: force })
+  });
+  if (!resp.ok) throw new Error(`AI request failed (${resp.status}).`);
+  const briefing = await resp.json();
+  state.aiCache.set(cacheKey, briefing);
+  return briefing;
+}
+
+async function loadClubAiBriefing(detail, cacheKey, payload, force = false) {
+  if (state.aiPending.has(cacheKey)) return;
+  state.aiPending.add(cacheKey);
+  if (force) {
+    state.aiCache.delete(cacheKey);
+    renderTeamDetail();
+  }
+  try {
+    await requestAiBriefing(cacheKey, "club", payload, force);
+  } catch {
+    state.aiCache.set(cacheKey, buildLocalFallbackBriefing("club", payload));
+  } finally {
+    state.aiPending.delete(cacheKey);
+    if (state.teamDetail && state.teamDetail.teamId === detail.teamId && state.teamTab === "overview") {
+      renderTeamDetail();
+    }
+  }
+}
+
+async function loadPlayerAiSlot(slotReqId, cacheKey, payload, force = false) {
+  state.aiLastPlayerPayload = { key: cacheKey, payload };
+  const slot = state.playerDialogBody ? state.playerDialogBody.querySelector("#ai-player-slot") : null;
+  if (!force && state.aiCache.has(cacheKey)) {
+    if (slot) {
+      slot.innerHTML = renderAiBriefingCard({
+        title: "AI Player Scout",
+        briefing: state.aiCache.get(cacheKey),
+        loading: false,
+        refreshAttr: `data-ai-refresh-player="${escapeHtml(cacheKey)}"`
+      });
+    }
+    return;
+  }
+  if (force) {
+    state.aiCache.delete(cacheKey);
+    if (slot) {
+      slot.innerHTML = renderAiBriefingCard({
+        title: "AI Player Scout",
+        loading: true,
+        refreshAttr: `data-ai-refresh-player="${escapeHtml(cacheKey)}"`
+      });
+    }
+  }
+  try {
+    const briefing = await requestAiBriefing(cacheKey, "player", payload, force);
+    if (slotReqId !== state.playerProfileRequest) return;
+    const liveSlot = state.playerDialogBody ? state.playerDialogBody.querySelector("#ai-player-slot") : null;
+    if (liveSlot) {
+      liveSlot.innerHTML = renderAiBriefingCard({
+        title: "AI Player Scout",
+        briefing,
+        loading: false,
+        refreshAttr: `data-ai-refresh-player="${escapeHtml(cacheKey)}"`
+      });
+    }
+  } catch {
+    if (slotReqId !== state.playerProfileRequest) return;
+    const fallback = buildLocalFallbackBriefing("player", payload);
+    state.aiCache.set(cacheKey, fallback);
+    const liveSlot = state.playerDialogBody ? state.playerDialogBody.querySelector("#ai-player-slot") : null;
+    if (liveSlot) {
+      liveSlot.innerHTML = renderAiBriefingCard({
+        title: "AI Player Scout",
+        briefing: fallback,
+        loading: false,
+        refreshAttr: `data-ai-refresh-player="${escapeHtml(cacheKey)}"`
+      });
+    }
   }
 }
 

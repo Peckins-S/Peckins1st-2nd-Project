@@ -279,6 +279,7 @@ const state = {
   teamTab: "overview",
   teamCache: new Map(),
   teamFixtureFilter: "all",
+  teamRumourFilter: "all",
   teamSquadQuery: "",
   teamStatsSort: "goals",
   teamRequest: 0,
@@ -431,9 +432,10 @@ document.addEventListener("error", (event) => {
     if (card) card.hidden = true;
     return;
   }
-  if (image.classList.contains("goal-cast-img")) {
+  if (image.classList.contains("goal-cast-img") || image.classList.contains("injury-avatar")) {
     const fb = image.dataset.illusFallback;
-    if (fb && image.src !== fb) {
+    if (fb && image.dataset.illusApplied !== "1" && image.src !== fb) {
+      image.dataset.illusApplied = "1";
       image.src = fb;
     }
     return;
@@ -3285,6 +3287,8 @@ const TEAM_TABS = [
   { id: "table", label: "Table" },
   { id: "fixtures", label: "Fixtures" },
   { id: "squad", label: "Squad" },
+  { id: "injuries", label: "🏥 Injuries" },
+  { id: "rumours", label: "🔥 Rumours" },
   { id: "player-stats", label: "Player stats" },
   { id: "team-stats", label: "Team stats" },
   { id: "transfers", label: "Transfers" },
@@ -3427,9 +3431,12 @@ function getTeamCacheEntry(apiSlug, teamId) {
       transfersBySeason: new Map(),
       transfersSeason: null,
       history: null,
+      clubIntel: null,
       loadingCore: false,
       loadingTransfers: false,
       loadingHistory: false,
+      loadingClubIntel: false,
+      clubIntelError: "",
       error: ""
     });
   }
@@ -3478,6 +3485,7 @@ async function openTeamHub({ teamId, teamName, leagueId, tab = "overview", teamL
   };
   state.teamTab = TEAM_TABS.some((t) => t.id === tab) ? tab : "overview";
   state.teamFixtureFilter = "all";
+  state.teamRumourFilter = "all";
   state.teamSquadQuery = "";
   const hashTab = state.teamTab === "overview" ? "" : `/${state.teamTab}`;
   history.replaceState(null, "", `#team/${encodeURIComponent(league.id)}/${encodeURIComponent(teamId)}${hashTab}`);
@@ -3490,10 +3498,15 @@ async function openTeamHub({ teamId, teamName, leagueId, tab = "overview", teamL
 
   if (!entry.team && !entry.loadingCore) {
     await loadTeamCoreData(state.teamDetail, entry, league);
-  } else if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
-    await loadTeamTransfers(state.teamDetail, entry);
-  } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
-    await loadTeamHistory(state.teamDetail, entry);
+  } else {
+    if (!entry.clubIntel && !entry.loadingClubIntel) {
+      loadTeamClubIntel(state.teamDetail, entry);
+    }
+    if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
+      await loadTeamTransfers(state.teamDetail, entry);
+    } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
+      await loadTeamHistory(state.teamDetail, entry);
+    }
   }
 }
 
@@ -3552,6 +3565,9 @@ async function loadTeamCoreData(detail, entry, league) {
         elements.teamDetailUpdated.textContent = `Updated ${formatDate(new Date(), { hour: "numeric", minute: "2-digit" })}`;
       }
       renderPage();
+      if (!entry.clubIntel && !entry.loadingClubIntel) {
+        loadTeamClubIntel(detail, entry);
+      }
       if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
         loadTeamTransfers(detail, entry);
       } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
@@ -3848,6 +3864,11 @@ function renderTeamOverview(detail, entry, athletes) {
   ].filter(Boolean);
 
   const newsPreview = (entry.news || []).slice(0, 3);
+  const intel = entry.clubIntel;
+  const intelLoading = entry.loadingClubIntel && !intel;
+  const injuriesPreview = (intel && Array.isArray(intel.injuries)) ? intel.injuries.slice(0, 4) : [];
+  const rumoursPreview = (intel && Array.isArray(intel.rumours)) ? intel.rumours.slice(0, 4) : [];
+  const teamColor = sanitizeKitHex(entry.team && entry.team.color, "#34d399");
   const clubAiKey = `club:${detail.apiSlug}:${detail.teamId}`;
   const clubAiBriefing = state.aiCache.get(clubAiKey) || null;
   const clubAiLoading = !clubAiBriefing && (entry.loadingCore || state.aiPending.has(clubAiKey));
@@ -3919,6 +3940,64 @@ function renderTeamOverview(detail, entry, athletes) {
             `).join("")}
           </div>
         ` : `<p class="detail-empty">Player statistics are unavailable right now.</p>`}
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head">
+          <h3>🏥 Injury Room</h3>
+          <button class="team-panel-link" type="button" data-team-tab="injuries">All injuries →</button>
+        </div>
+        ${intelLoading
+          ? `<div class="loading-state loading-state--compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading injury list…</span></div>`
+          : injuriesPreview.length
+            ? `<div class="overview-intel-list">${injuriesPreview.map((item) => {
+                const matched = matchInjuredPlayerToRoster(item.name, athletes);
+                const statusMeta = getInjuryStatusMeta(item.status);
+                const retLabel = formatReturnDateLabel(item.expectedReturn);
+                return `
+                  <div class="overview-injury-row">
+                    <div class="overview-injury-left">
+                      ${renderInjuredPlayerAvatar(item.name, matched, teamColor, "injury-avatar--sm")}
+                      <div class="overview-injury-info">
+                        ${matched
+                          ? `<button class="injury-name-btn" type="button" data-roster-player="${escapeHtml(matched.id)}">${escapeHtml(item.name)}</button>`
+                          : `<strong>${escapeHtml(item.name)}</strong>`}
+                        <span>${escapeHtml(item.injury || "Injury")}${retLabel ? ` · Est. ${escapeHtml(retLabel)}` : ""}</span>
+                      </div>
+                    </div>
+                    <span class="injury-status-pill ${statusMeta.cls}">${statusMeta.emoji} ${escapeHtml(item.statusLabel || statusMeta.label)}</span>
+                  </div>
+                `;
+              }).join("")}</div>`
+            : intel && intel.injuryListSupported
+              ? `<p class="detail-empty">✅ No injuries currently reported — full squad available.</p>`
+              : `<p class="detail-empty">Check the Injuries tab for the latest fitness news updates.</p>`}
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head">
+          <h3>🔥 Transfer Rumours</h3>
+          <button class="team-panel-link" type="button" data-team-tab="rumours">All rumours →</button>
+        </div>
+        ${intelLoading
+          ? `<div class="loading-state loading-state--compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading rumours…</span></div>`
+          : rumoursPreview.length
+            ? `<div class="overview-intel-list">${rumoursPreview.map((r) => {
+                const link = safeExternalIntelUrl(r.link);
+                const tagCls = getRumourTagClass(r.category);
+                const rel = formatRelativeIntelTime(r.publishedAt);
+                return `
+                  <a class="overview-rumour-row" href="${escapeHtml(link || "#")}" target="_blank" rel="noopener noreferrer">
+                    <div class="overview-rumour-meta">
+                      <span class="rumour-tag ${tagCls}">${escapeHtml(r.tagLabel || "Rumour")}</span>
+                      <span class="rumour-source">${escapeHtml(r.source || "News")}</span>
+                      ${rel ? `<span class="rumour-time">${escapeHtml(rel)}</span>` : ""}
+                    </div>
+                    <strong>${escapeHtml(r.title)}</strong>
+                  </a>
+                `;
+              }).join("")}</div>`
+            : `<p class="detail-empty">No recent transfer rumours found for ${escapeHtml(detail.teamName)}.</p>`}
       </section>
 
       ${newsPreview.length ? `
@@ -4329,6 +4408,24 @@ function renderTeamTransfersTab(detail, entry) {
         </div>
       ` : `<div class="empty-state"><strong>No transfers recorded for ${activeSeason}/${String((activeSeason + 1) % 100).padStart(2, "0")}</strong>Try selecting another season above.</div>`}
     </section>
+    ${(() => {
+      const rumours = (entry.clubIntel && Array.isArray(entry.clubIntel.rumours)) ? entry.clubIntel.rumours.slice(0, 4) : [];
+      if (entry.loadingClubIntel && !entry.clubIntel) {
+        return `<section class="team-panel team-panel--spaced"><div class="team-panel-head"><h3>🔥 Latest Club Rumours</h3><button class="team-panel-link" type="button" data-team-tab="rumours">All rumours →</button></div><div class="loading-state loading-state--compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading live transfer rumours…</span></div></section>`;
+      }
+      if (!rumours.length) return "";
+      return `
+        <section class="team-panel team-panel--spaced">
+          <div class="team-panel-head">
+            <h3>🔥 Latest Club Rumours</h3>
+            <button class="team-panel-link" type="button" data-team-tab="rumours">View all rumours →</button>
+          </div>
+          <div class="rumours-grid rumours-grid--compact">
+            ${rumours.map(renderRumourCard).join("")}
+          </div>
+        </section>
+      `;
+    })()}
   `;
 }
 
@@ -4451,6 +4548,301 @@ function renderTeamNewsTab(detail, entry) {
   `;
 }
 
+function normalizeIntelName(name) {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[’'`.-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchInjuredPlayerToRoster(injuryName, athletes) {
+  if (!injuryName || !Array.isArray(athletes) || !athletes.length) return null;
+  const target = normalizeIntelName(injuryName);
+  if (!target) return null;
+  const exact = athletes.find((a) => normalizeIntelName(a.name) === target);
+  if (exact) return exact;
+  const parts = target.split(" ").filter(Boolean);
+  if (parts.length >= 2) {
+    const firstInit = parts[0][0];
+    const last = parts[parts.length - 1];
+    if (last.length >= 3) {
+      const candidates = athletes.filter((a) => {
+        const aParts = normalizeIntelName(a.name).split(" ").filter(Boolean);
+        return aParts.length >= 2 && aParts[aParts.length - 1] === last && aParts[0][0] === firstInit;
+      });
+      if (candidates.length === 1) return candidates[0];
+    }
+  }
+  return null;
+}
+
+function safeExternalIntelUrl(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+}
+
+function formatRelativeIntelTime(isoDate) {
+  if (!isoDate) return "";
+  const ts = Date.parse(isoDate);
+  if (!Number.isFinite(ts)) return "";
+  const diffMs = Date.now() - ts;
+  if (diffMs < 0) return "Recent";
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 5) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return formatDate(new Date(ts), { month: "short", day: "numeric" });
+}
+
+function formatReturnDateLabel(rawDate) {
+  const val = String(rawDate || "").trim();
+  if (!val) return "";
+  const isoMatch = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const dt = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    if (!Number.isNaN(dt.getTime())) {
+      return formatDate(dt, { month: "short", day: "numeric", year: "numeric" });
+    }
+  }
+  return val;
+}
+
+function getInjuryStatusMeta(status) {
+  if (status === "suspended") return { cls: "is-suspended", emoji: "🟠", label: "Suspended" };
+  if (status === "doubtful") return { cls: "is-doubtful", emoji: "🟡", label: "Doubtful" };
+  return { cls: "is-out", emoji: "🔴", label: "Out" };
+}
+
+function getRumourTagClass(category) {
+  if (category === "incoming") return "is-incoming";
+  if (category === "outgoing") return "is-outgoing";
+  if (category === "loan") return "is-loan";
+  if (category === "contract") return "is-contract";
+  return "is-rumour";
+}
+
+function renderInjuredPlayerAvatar(playerName, matchedAthlete, teamColor, extraClass = "") {
+  const idSeed = matchedAthlete ? matchedAthlete.id : playerName;
+  const illus = buildIllustratedFaceDataUrl(playerName, idSeed, teamColor);
+  const headshotUrl = matchedAthlete && /^\d+$/.test(String(matchedAthlete.id))
+    ? `https://a.espncdn.com/i/headshots/soccer/players/full/${matchedAthlete.id}.png`
+    : "";
+  return `
+    <span class="injury-avatar-wrap${extraClass ? ` ${extraClass}-wrap` : ""}">
+      <img class="injury-avatar${extraClass ? ` ${extraClass}` : ""}" src="${escapeHtml(headshotUrl || illus)}" data-illus-fallback="${escapeHtml(illus)}" alt="${escapeHtml(playerName)}" loading="lazy" referrerpolicy="no-referrer">
+    </span>
+  `;
+}
+
+function renderRumourCard(r) {
+  const link = safeExternalIntelUrl(r.link);
+  const tagCls = getRumourTagClass(r.category);
+  const rel = formatRelativeIntelTime(r.publishedAt);
+  const inner = `
+    <div class="rumour-card-top">
+      <span class="rumour-tag ${tagCls}">${escapeHtml(r.tagLabel || "Rumour")}</span>
+      <span class="rumour-source">${escapeHtml(r.source || "Sports News")}</span>
+      ${rel ? `<span class="rumour-time">${escapeHtml(rel)}</span>` : ""}
+    </div>
+    <h4 class="rumour-title">${escapeHtml(r.title)}</h4>
+    ${link ? `<span class="rumour-read-more">Read story ↗</span>` : ""}
+  `;
+  if (!link) return `<article class="rumour-card">${inner}</article>`;
+  return `<a class="rumour-card" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+}
+
+async function loadTeamClubIntel(detail, entry) {
+  if (!detail || !entry || entry.loadingClubIntel || entry.clubIntel) return;
+  entry.loadingClubIntel = true;
+  entry.clubIntelError = "";
+  const { teamId, teamName, apiSlug } = detail;
+  try {
+    const url = `/api/club-intel?teamId=${encodeURIComponent(teamId)}&teamName=${encodeURIComponent(teamName)}&leagueSlug=${encodeURIComponent(apiSlug)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    entry.clubIntel = {
+      injuryListSupported: Boolean(data && data.injuryListSupported),
+      injuries: Array.isArray(data && data.injuries) ? data.injuries : [],
+      rumours: Array.isArray(data && data.rumours) ? data.rumours : [],
+      injuryNews: Array.isArray(data && data.injuryNews) ? data.injuryNews : [],
+      updatedAt: (data && data.updatedAt) || ""
+    };
+  } catch (err) {
+    entry.clubIntelError = err.message || "Could not load injury & rumour updates.";
+  } finally {
+    entry.loadingClubIntel = false;
+    if (state.teamDetail && String(state.teamDetail.teamId) === String(teamId) && state.teamDetail.apiSlug === apiSlug) {
+      renderTeamDetail();
+    }
+  }
+}
+
+function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
+  if (entry.loadingClubIntel && !entry.clubIntel) {
+    return `
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>🏥 Injured &amp; Suspended Players</h3></div>
+        <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading live injury list &amp; fitness updates for ${escapeHtml(detail.teamName)}…</span></div>
+      </section>
+    `;
+  }
+  const intel = entry.clubIntel;
+  const injuries = (intel && Array.isArray(intel.injuries)) ? intel.injuries : [];
+  const injuryNews = (intel && Array.isArray(intel.injuryNews)) ? intel.injuryNews : [];
+  const outCount = injuries.filter((i) => i.status === "out").length;
+  const doubtfulCount = injuries.filter((i) => i.status === "doubtful").length;
+  const suspendedCount = injuries.filter((i) => i.status === "suspended").length;
+
+  return `
+    <div class="team-intel-shell">
+      <section class="team-panel">
+        <div class="team-panel-head">
+          <h3>🏥 Injury &amp; Suspension List · ${escapeHtml(detail.teamName)}</h3>
+          ${intel && intel.updatedAt ? `<span class="team-panel-note">Updated ${escapeHtml(formatRelativeIntelTime(intel.updatedAt))}</span>` : ""}
+        </div>
+        ${entry.clubIntelError && !intel ? `
+          <div class="empty-state"><strong>Injury data unavailable right now</strong>${escapeHtml(entry.clubIntelError)}</div>
+        ` : `
+          <div class="team-kpi-strip injury-kpi-strip">
+            <div class="team-kpi-box"><span>Sidelined</span><strong>${injuries.length}</strong></div>
+            <div class="team-kpi-box"><span>🔴 Out</span><strong>${outCount}</strong></div>
+            <div class="team-kpi-box"><span>🟡 Doubtful</span><strong>${doubtfulCount}</strong></div>
+            <div class="team-kpi-box"><span>🟠 Suspended</span><strong>${suspendedCount}</strong></div>
+          </div>
+          ${injuries.length ? `
+            <div class="injury-list">
+              ${injuries.map((item) => {
+                const matched = matchInjuredPlayerToRoster(item.name, athletes);
+                const statusMeta = getInjuryStatusMeta(item.status);
+                const returnLabel = formatReturnDateLabel(item.expectedReturn);
+                const posLabel = (matched && matched.positionAbbr) || item.position || "";
+                const jerseyLabel = matched && matched.jersey ? `#${matched.jersey}` : "";
+                const appsVal = Number(item.matches) || (matched && matched.appearances) || 0;
+                const goalsVal = Number(item.goals) || (matched && matched.goals) || 0;
+                return `
+                  <article class="injury-card">
+                    <div class="injury-card-player">
+                      ${renderInjuredPlayerAvatar(item.name, matched, teamColor)}
+                      <div class="injury-main">
+                        <div class="injury-title-line">
+                          ${matched
+                            ? `<button class="injury-name-btn" type="button" data-roster-player="${escapeHtml(matched.id)}">${escapeHtml(item.name)}</button>`
+                            : `<strong class="injury-name-text">${escapeHtml(item.name)}</strong>`}
+                          ${jerseyLabel ? `<span class="injury-jersey">${escapeHtml(jerseyLabel)}</span>` : ""}
+                        </div>
+                        <div class="injury-meta-row">
+                          <span class="injury-status-pill ${statusMeta.cls}">${statusMeta.emoji} ${escapeHtml(item.statusLabel || statusMeta.label)}</span>
+                          ${posLabel ? `<span class="injury-pos-chip">${escapeHtml(posLabel)}</span>` : ""}
+                          <span class="injury-reason">${escapeHtml(item.injury || "Injury")}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="injury-return-box">
+                      <span class="injury-return-label">Expected return</span>
+                      <strong class="injury-return-val">${escapeHtml(returnLabel || "TBD")}</strong>
+                      ${(appsVal > 0 || goalsVal > 0) ? `<span class="injury-season-chip">${appsVal} apps${goalsVal > 0 ? ` · ${goalsVal} G` : ""}</span>` : ""}
+                    </div>
+                  </article>
+                `;
+              }).join("")}
+            </div>
+          ` : intel && intel.injuryListSupported ? `
+            <div class="empty-state"><strong>✅ No injuries currently reported</strong>${escapeHtml(detail.teamName)} appears to have a full squad available right now.</div>
+          ` : `
+            <div class="empty-state"><strong>Live injury table unavailable for this competition</strong>Check the latest injury &amp; fitness news updates below.</div>
+          `}
+        `}
+      </section>
+
+      <section class="team-panel">
+        <div class="team-panel-head">
+          <h3>📰 Latest Injury &amp; Fitness Updates</h3>
+          <span class="team-panel-note">${injuryNews.length} stories</span>
+        </div>
+        ${injuryNews.length ? `
+          <div class="rumours-grid rumours-grid--compact">
+            ${injuryNews.map((item) => {
+              const link = safeExternalIntelUrl(item.link);
+              const rel = formatRelativeIntelTime(item.publishedAt);
+              const body = `
+                <div class="rumour-card-top">
+                  <span class="rumour-tag is-injury-news">Fitness</span>
+                  <span class="rumour-source">${escapeHtml(item.source || "Sports News")}</span>
+                  ${rel ? `<span class="rumour-time">${escapeHtml(rel)}</span>` : ""}
+                </div>
+                <h4 class="rumour-title">${escapeHtml(item.title)}</h4>
+                ${link ? `<span class="rumour-read-more">Read update ↗</span>` : ""}
+              `;
+              return link
+                ? `<a class="rumour-card" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${body}</a>`
+                : `<article class="rumour-card">${body}</article>`;
+            }).join("")}
+          </div>
+        ` : `<p class="detail-empty">No recent injury headlines found for ${escapeHtml(detail.teamName)}.</p>`}
+      </section>
+    </div>
+  `;
+}
+
+function renderTeamRumoursTab(detail, entry) {
+  if (entry.loadingClubIntel && !entry.clubIntel) {
+    return `
+      <section class="team-panel">
+        <div class="team-panel-head"><h3>🔥 Transfer Rumours</h3></div>
+        <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Scanning live transfer rumours around ${escapeHtml(detail.teamName)}…</span></div>
+      </section>
+    `;
+  }
+  const intel = entry.clubIntel;
+  const allRumours = (intel && Array.isArray(intel.rumours)) ? intel.rumours : [];
+  const activeFilter = state.teamRumourFilter || "all";
+  const countBy = (cat) => allRumours.filter((r) => r.category === cat).length;
+  const filterOptions = [
+    ["all", `All (${allRumours.length})`],
+    ["incoming", `Incoming (${countBy("incoming")})`],
+    ["outgoing", `Outgoing (${countBy("outgoing")})`],
+    ["loan", `Loan (${countBy("loan")})`],
+    ["contract", `Contract (${countBy("contract")})`]
+  ];
+  const filtered = activeFilter === "all"
+    ? allRumours
+    : allRumours.filter((r) => r.category === activeFilter);
+
+  return `
+    <section class="team-panel">
+      <div class="team-panel-head">
+        <h3>🔥 Club Rumours · ${escapeHtml(detail.teamName)}</h3>
+        ${intel && intel.updatedAt ? `<span class="team-panel-note">Updated ${escapeHtml(formatRelativeIntelTime(intel.updatedAt))}</span>` : ""}
+      </div>
+      ${entry.clubIntelError && !intel ? `
+        <div class="empty-state"><strong>Rumours unavailable right now</strong>${escapeHtml(entry.clubIntelError)}</div>
+      ` : `
+        <div class="rumours-filter-bar" role="tablist" aria-label="Filter rumours by category">
+          ${filterOptions.map(([id, label]) => `
+            <button class="tool-btn${activeFilter === id ? " active" : ""}" type="button" data-team-rumour-filter="${id}">${label}</button>
+          `).join("")}
+        </div>
+        ${filtered.length ? `
+          <div class="rumours-grid">
+            ${filtered.map(renderRumourCard).join("")}
+          </div>
+        ` : `
+          <div class="empty-state"><strong>No ${activeFilter === "all" ? "" : `${escapeHtml(activeFilter)} `}rumours found</strong>Try another filter or check back soon for new stories around ${escapeHtml(detail.teamName)}.</div>
+        `}
+        <p class="rumour-disclaimer">Transfer rumours are aggregated from sports news outlets and are unconfirmed until officially announced by the club.</p>
+      `}
+    </section>
+  `;
+}
+
 function renderTeamDetail() {
   const detail = state.teamDetail;
   if (!detail || !elements.teamDetailContent) return;
@@ -4462,6 +4854,8 @@ function renderTeamDetail() {
   const athletes = (entry.roster && Array.isArray(entry.roster.athletes))
     ? entry.roster.athletes.map(parseAthleteSeasonStats)
     : [];
+  const injuryCount = (entry.clubIntel && Array.isArray(entry.clubIntel.injuries)) ? entry.clubIntel.injuries.length : null;
+  const rumourCount = (entry.clubIntel && Array.isArray(entry.clubIntel.rumours)) ? entry.clubIntel.rumours.length : null;
 
   let tabBody;
   if (entry.loadingCore) {
@@ -4474,6 +4868,10 @@ function renderTeamDetail() {
     tabBody = renderTeamFixturesTab(detail, entry);
   } else if (state.teamTab === "squad") {
     tabBody = renderTeamSquadTab(detail, athletes);
+  } else if (state.teamTab === "injuries") {
+    tabBody = renderTeamInjuriesTab(detail, entry, athletes, teamColor);
+  } else if (state.teamTab === "rumours") {
+    tabBody = renderTeamRumoursTab(detail, entry);
   } else if (state.teamTab === "player-stats") {
     tabBody = renderTeamPlayerStatsTab(detail, athletes);
   } else if (state.teamTab === "team-stats") {
@@ -4505,12 +4903,18 @@ function renderTeamDetail() {
             <span class="team-meta-pill">🏆 ${escapeHtml(standingSummary)}</span>
             ${recordSummary ? `<span class="team-meta-pill">${escapeHtml(recordSummary)}</span>` : ""}
             ${athletes.length ? `<span class="team-meta-pill">👥 ${athletes.length} squad players</span>` : ""}
+            ${injuryCount && injuryCount > 0 ? `<button class="team-meta-pill team-meta-pill--injury" type="button" data-team-tab="injuries">🏥 ${injuryCount} injured</button>` : ""}
           </div>
         </div>
       </div>
     </header>
     <nav class="detail-tabs team-tabs" role="tablist" aria-label="Club sections">
-      ${TEAM_TABS.map((t) => `<button type="button" role="tab" data-team-tab="${t.id}" aria-selected="${state.teamTab === t.id}" class="${state.teamTab === t.id ? "active" : ""}">${t.label}</button>`).join("")}
+      ${TEAM_TABS.map((t) => {
+        let label = t.label;
+        if (t.id === "injuries" && injuryCount !== null && injuryCount > 0) label = `${t.label} (${injuryCount})`;
+        else if (t.id === "rumours" && rumourCount !== null && rumourCount > 0) label = `${t.label} (${rumourCount})`;
+        return `<button type="button" role="tab" data-team-tab="${t.id}" aria-selected="${state.teamTab === t.id}" class="${state.teamTab === t.id ? "active" : ""}">${label}</button>`;
+      }).join("")}
     </nav>
     <div class="team-tab-panel">${tabBody}</div>
   `;
@@ -4805,11 +5209,20 @@ if (elements.teamDetailContent) {
       history.replaceState(null, "", `#team/${encodeURIComponent(state.teamDetail.leagueId)}/${encodeURIComponent(state.teamDetail.teamId)}${hashTab}`);
       const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
       renderTeamDetail();
+      if ((state.teamTab === "injuries" || state.teamTab === "rumours" || state.teamTab === "transfers") && !entry.clubIntel && !entry.loadingClubIntel) {
+        loadTeamClubIntel(state.teamDetail, entry);
+      }
       if (state.teamTab === "transfers" && !entry.transfersBySeason.has(entry.transfersSeason) && !entry.loadingTransfers) {
         loadTeamTransfers(state.teamDetail, entry);
       } else if (state.teamTab === "history" && !entry.history && !entry.loadingHistory) {
         loadTeamHistory(state.teamDetail, entry);
       }
+      return;
+    }
+    const rumourFilter = event.target.closest("[data-team-rumour-filter]");
+    if (rumourFilter) {
+      state.teamRumourFilter = rumourFilter.dataset.teamRumourFilter;
+      renderTeamDetail();
       return;
     }
     const fixFilter = event.target.closest("[data-team-fixture-filter]");

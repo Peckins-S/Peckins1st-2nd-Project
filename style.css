@@ -3996,3 +3996,414 @@ h1 { font-size: 42px; }
     flex: 1 1 auto;
   }
 }
+
+/* Club Injuries & Transfer Rumours */
+.team-meta-pill--injury {
+  border: 1px solid rgba(242, 118, 112, 0.45);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.team-meta-pill--injury:hover {
+  border-color: #f87171;
+  background: rgba(153, 27, 27, 0.55);
+}
+
+.team-panel--spaced {
+  margin-top: 16px;
+}
+
+.team-intel-shell {
+  display: grid;
+  gap: 16px;
+}
+
+.loading-state--compact {
+  padding: 20px 12px;
+  font-size: 13px;
+}
+
+.injury-kpi-strip {
+  margin-bottom: 14px;
+}
+
+.injury-list {
+  display: grid;
+  gap: 10px;
+}
+
+.injury-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #141a15;
+  transition: border-color 0.15s ease;
+}
+
+.injury-card:hover {
+  border-color: #3f5243;
+}
+
+.injury-card-player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.injury-avatar-wrap {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1.5px solid #334237;
+  background: #18231b;
+}
+
+.injury-avatar-sm-wrap {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+}
+
+.injury-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.injury-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.injury-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.injury-name-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #f3f8f3;
+  font: 700 14.5px "Space Grotesk", sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.injury-name-btn:hover {
+  color: var(--green);
+  text-decoration: underline;
+}
+
+.injury-name-text {
+  color: #f3f8f3;
+  font: 700 14.5px "Space Grotesk", sans-serif;
+}
+
+.injury-jersey {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #1f2921;
+  color: var(--muted);
+  font: 600 11px "DM Mono", monospace;
+}
+
+.injury-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.injury-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 600 10.5px "DM Mono", monospace;
+  white-space: nowrap;
+}
+
+.injury-status-pill.is-out {
+  background: rgba(185, 28, 28, 0.28);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.injury-status-pill.is-doubtful {
+  background: rgba(161, 98, 7, 0.28);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+}
+
+.injury-status-pill.is-suspended {
+  background: rgba(194, 65, 12, 0.28);
+  border: 1px solid rgba(251, 146, 60, 0.48);
+  color: #fed7aa;
+}
+
+.injury-pos-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1e2620;
+  color: #c2ccc4;
+  font: 600 10px "DM Mono", monospace;
+}
+
+.injury-reason {
+  color: #d6dfd7;
+  font-size: 12.5px;
+}
+
+.injury-return-box {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  text-align: right;
+}
+
+.injury-return-label {
+  color: var(--muted);
+  font: 500 10px "DM Mono", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.injury-return-val {
+  color: #f0f7f1;
+  font: 700 12.5px "DM Mono", monospace;
+}
+
+.injury-season-chip {
+  color: #9bb19f;
+  font: 500 10.5px "DM Mono", monospace;
+}
+
+/* Rumours Tab */
+.rumours-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.rumours-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 12px;
+}
+
+.rumours-grid--compact {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+
+.rumour-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #141a15;
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.rumour-card:hover {
+  border-color: var(--green);
+  transform: translateY(-2px);
+}
+
+.rumour-card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.rumour-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 700 10px "DM Mono", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rumour-tag.is-incoming {
+  background: rgba(22, 101, 52, 0.36);
+  border: 1px solid rgba(139, 226, 138, 0.48);
+  color: #bbf7d0;
+}
+
+.rumour-tag.is-outgoing {
+  background: rgba(153, 27, 27, 0.36);
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+}
+
+.rumour-tag.is-loan {
+  background: rgba(7, 89, 133, 0.36);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  color: #bae6fd;
+}
+
+.rumour-tag.is-contract {
+  background: rgba(91, 33, 182, 0.36);
+  border: 1px solid rgba(196, 181, 253, 0.48);
+  color: #ddd6fe;
+}
+
+.rumour-tag.is-rumour {
+  background: rgba(161, 98, 7, 0.34);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+}
+
+.rumour-tag.is-injury-news {
+  background: rgba(154, 52, 18, 0.34);
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  color: #fed7aa;
+}
+
+.rumour-source {
+  color: #b7c3b9;
+  font: 600 10.5px "DM Mono", monospace;
+}
+
+.rumour-time {
+  margin-left: auto;
+  color: var(--muted);
+  font: 10px "DM Mono", monospace;
+}
+
+.rumour-title {
+  margin: 0;
+  color: #eff6f0;
+  font: 600 13.5px "Space Grotesk", sans-serif;
+  line-height: 1.4;
+}
+
+.rumour-read-more {
+  margin-top: auto;
+  color: var(--green);
+  font: 600 11px "DM Mono", monospace;
+}
+
+.rumour-disclaimer {
+  margin: 14px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* Overview Preview Rows */
+.overview-intel-list {
+  display: grid;
+  gap: 8px;
+}
+
+.overview-injury-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #141a15;
+}
+
+.overview-injury-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.overview-injury-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.overview-injury-info strong,
+.overview-injury-info .injury-name-btn {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overview-injury-info span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.overview-rumour-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #141a15;
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease;
+}
+
+.overview-rumour-row:hover {
+  border-color: var(--green);
+}
+
+.overview-rumour-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-rumour-row strong {
+  color: #edf5ee;
+  font: 600 12.8px "Space Grotesk", sans-serif;
+  line-height: 1.35;
+}
+
+@media (max-width: 720px) {
+  .injury-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .injury-return-box {
+    align-items: flex-start;
+    text-align: left;
+    padding-left: 56px;
+  }
+  .rumours-grid,
+  .rumours-grid--compact {
+    grid-template-columns: 1fr;
+  }
+}

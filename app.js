@@ -296,6 +296,9 @@ const state = {
   goalReplayRaf: 0,
   activeGoalReplay: null,
   activeGoalTab: "video",
+  goalVideoLookupCache: new Map(),
+  goalVideoLookupRequest: 0,
+  activeGoalAlternateIndex: 0,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -1620,6 +1623,9 @@ function extractMatchGoals(summary, match) {
       teamName,
       isHome,
       matchLabel: match ? `${match.home.displayName || match.home.name} vs ${match.away.displayName || match.away.name}` : teamName,
+      homeName: match ? (match.home.displayName || match.home.name || "") : "",
+      awayName: match ? (match.away.displayName || match.away.name || "") : "",
+      matchYear: match && match.date ? String(new Date(match.date).getFullYear()) : String(new Date().getFullYear()),
       leagueName: match && match.league ? match.league.name : "Football",
       fieldX: numOrNull(item.fieldPositionX),
       fieldY: numOrNull(item.fieldPositionY),
@@ -1797,10 +1803,10 @@ function renderMatchEvents(summary, match) {
                   <span class="goal-play-overlay" aria-hidden="true">▶</span>
                   ${g.clip.duration ? `<span class="goal-duration-pill">${escapeHtml(g.clip.duration)}</span>` : `<span class="goal-duration-pill">MP4</span>`}
                 </button>`
-              : `<button class="goal-clip-thumb-btn goal-clip-thumb-btn--replay" type="button" data-open-goal-index="${idx}" data-goal-mode="replay" aria-label="Play ${escapeHtml(g.scorer)} 2D goal replay">
+              : `<button class="goal-clip-thumb-btn goal-clip-thumb-btn--replay" type="button" data-open-goal-index="${idx}" data-goal-mode="video" aria-label="Watch ${escapeHtml(g.scorer)} real video or 2D replay">
                   <div class="goal-clip-pitch-thumb">
                     <span class="mini-pitch-line"></span>
-                    <span class="mini-pitch-tag">2D GOAL REPLAY</span>
+                    <span class="mini-pitch-tag">VIDEO + 2D REPLAY</span>
                     <span class="mini-pitch-min">⚽ ${escapeHtml(g.clock)}</span>
                   </div>
                   <span class="goal-play-overlay" aria-hidden="true">▶</span>
@@ -1816,10 +1822,8 @@ function renderMatchEvents(summary, match) {
                   <p class="goal-clip-club">${escapeHtml(g.teamName)}${g.assister ? ` · Assist: ${escapeHtml(g.assister)}` : ""}</p>
                   ${g.text ? `<p class="goal-clip-desc">${escapeHtml(g.text)}</p>` : ""}
                   <div class="goal-clip-actions">
-                    ${hasVideo
-                      ? `<button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="video">▶ Watch Short Video</button>
-                         <button class="goal-action-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">🎬 2D Replay</button>`
-                      : `<button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">▶ Watch Goal Replay</button>`}
+                    <button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="video">▶ Watch Real Video</button>
+                    <button class="goal-action-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">🎬 2D Replay</button>
                   </div>
                 </div>
               </article>
@@ -1867,7 +1871,10 @@ function renderMatchEvents(summary, match) {
         return `<li class="timeline-event${matchedGoal ? " timeline-event--goal" : ""}">
           <span class="timeline-time">${escapeHtml(clock || "•")}</span>
           <span class="timeline-copy">${escapeHtml([type, athlete, text].filter(Boolean).join(" · ") || "Match event")}</span>
-          ${matchedGoal ? `<button class="timeline-video-pill" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="${hasMp4 ? "video" : "replay"}">${hasMp4 ? "▶ Goal Video" : "🎬 Replay"}</button>` : ""}
+          ${matchedGoal ? `<span class="timeline-goal-pills">
+            <button class="timeline-video-pill" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="video">▶ Real Video</button>
+            <button class="timeline-video-pill timeline-video-pill--2d" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="replay">🎬 2D</button>
+          </span>` : ""}
         </li>`;
       }).join("")}</ol>`
     : "";
@@ -5907,6 +5914,9 @@ function stopGoalVideoPlayback() {
     elements.goalVideoBody.querySelectorAll("video").forEach((v) => {
       try { v.pause(); } catch {}
     });
+    elements.goalVideoBody.querySelectorAll("iframe").forEach((f) => {
+      try { f.src = "about:blank"; } catch {}
+    });
   }
 }
 
@@ -6208,31 +6218,147 @@ function startGoalCanvasReplay(goal) {
   state.goalReplayRaf = requestAnimationFrame(frame);
 }
 
-function renderGoalVideoDialogContent(goal, mode) {
-  const hasMp4 = Boolean(goal.clip && goal.clip.mp4Url);
-  const activeMode = mode === "video" && hasMp4 ? "video" : "replay";
-  state.activeGoalTab = activeMode;
-  const ytQuery = encodeURIComponent(`${goal.matchLabel} ${goal.scorer} goal highlights`);
-  const ytUrl = `https://www.youtube.com/results?search_query=${ytQuery}`;
+function getGoalLookupKey(goal) {
+  return `${goal.homeName}|${goal.awayName}|${goal.scorer}|${goal.leagueName}|${goal.matchYear}`.toLowerCase();
+}
 
-  const tabsHtml = hasMp4
-    ? `<div class="goal-video-tabs" role="tablist">
-        <button class="goal-video-tab${activeMode === "video" ? " active" : ""}" type="button" data-goal-dialog-tab="video">🎥 Official Video${goal.clip.duration ? ` (${escapeHtml(goal.clip.duration)})` : ""}</button>
-        <button class="goal-video-tab${activeMode === "replay" ? " active" : ""}" type="button" data-goal-dialog-tab="replay">🎬 2D Animated Replay</button>
+function buildEmbeddedVideoHtml(lookupResult, ytUrl) {
+  const allClips = [];
+  if (lookupResult && lookupResult.video) allClips.push(lookupResult.video);
+  if (lookupResult && Array.isArray(lookupResult.alternates)) {
+    allClips.push(...lookupResult.alternates);
+  }
+  if (!allClips.length) {
+    return `<div class="goal-video-fallback">
+      <p>No official embeddable video is published yet for this goal — watch the <strong>2D Animated Replay</strong> right now or search YouTube!</p>
+      <div class="goal-dialog-actions">
+        <button class="info-btn" type="button" data-goal-dialog-tab="replay">🎬 Play 2D Animated Replay</button>
+        <a class="info-btn info-btn--ghost" href="${ytUrl}" target="_blank" rel="noopener noreferrer">▶ Search YouTube ↗</a>
+      </div>
+    </div>`;
+  }
+  const safeIdx = Math.max(0, Math.min(allClips.length - 1, state.activeGoalAlternateIndex || 0));
+  const activeClip = allClips[safeIdx];
+  const switcherHtml = allClips.length > 1
+    ? `<div class="goal-alt-clips">
+        <span class="goal-alt-label">Switch clip:</span>
+        ${allClips.map((c, i) => `<button class="goal-alt-btn${i === safeIdx ? " active" : ""}" type="button" data-goal-alt-index="${i}">Clip ${i + 1}${c.duration ? ` (${escapeHtml(c.duration)})` : ""}</button>`).join("")}
       </div>`
     : "";
 
-  const playerHtml = activeMode === "video" && hasMp4
-    ? `<div class="goal-player-wrap">
+  return `<div class="goal-player-wrap">
+    <div class="goal-iframe-wrap">
+      <iframe
+        class="goal-yt-iframe"
+        src="${escapeHtml(activeClip.embedUrl)}"
+        title="${escapeHtml(activeClip.title || "Goal Video")}"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        allowfullscreen
+        referrerpolicy="strict-origin-when-cross-origin"
+      ></iframe>
+    </div>
+    ${switcherHtml}
+    <p class="goal-player-note">
+      <strong>${escapeHtml(activeClip.title || "")}</strong>
+      ${activeClip.channel ? ` · ${escapeHtml(activeClip.channel)}` : ""}
+      ${activeClip.duration ? ` · ${escapeHtml(activeClip.duration)}` : ""}
+      ${activeClip.watchUrl ? ` · <a href="${escapeHtml(activeClip.watchUrl)}" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a>` : ""}
+    </p>
+  </div>`;
+}
+
+async function fetchRealGoalVideo(goal, lookupReqId) {
+  const key = getGoalLookupKey(goal);
+  if (state.goalVideoLookupCache.has(key)) {
+    return state.goalVideoLookupCache.get(key);
+  }
+  if (location.protocol === "file:") {
+    const empty = { video: null, alternates: [] };
+    state.goalVideoLookupCache.set(key, empty);
+    return empty;
+  }
+  const params = new URLSearchParams({
+    home: goal.homeName || "",
+    away: goal.awayName || "",
+    scorer: goal.scorer || "",
+    league: goal.leagueName || "",
+    year: goal.matchYear || ""
+  });
+  try {
+    const resp = await fetch(`/api/goal-video?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const normalized = {
+      video: data && data.video ? data.video : null,
+      alternates: data && Array.isArray(data.alternates) ? data.alternates : []
+    };
+    state.goalVideoLookupCache.set(key, normalized);
+    if (lookupReqId === state.goalVideoLookupRequest && state.activeGoalReplay === goal && state.activeGoalTab === "video") {
+      const slot = elements.goalVideoBody && elements.goalVideoBody.querySelector("#goal-real-video-slot");
+      if (slot) {
+        const ytQuery = encodeURIComponent(`${goal.matchLabel} ${goal.scorer} goal highlights`);
+        const ytUrl = `https://www.youtube.com/results?search_query=${ytQuery}`;
+        slot.innerHTML = buildEmbeddedVideoHtml(normalized, ytUrl);
+      }
+    }
+    return normalized;
+  } catch {
+    const empty = { video: null, alternates: [] };
+    state.goalVideoLookupCache.set(key, empty);
+    if (lookupReqId === state.goalVideoLookupRequest && state.activeGoalReplay === goal && state.activeGoalTab === "video") {
+      const slot = elements.goalVideoBody && elements.goalVideoBody.querySelector("#goal-real-video-slot");
+      if (slot) {
+        const ytQuery = encodeURIComponent(`${goal.matchLabel} ${goal.scorer} goal highlights`);
+        const ytUrl = `https://www.youtube.com/results?search_query=${ytQuery}`;
+        slot.innerHTML = buildEmbeddedVideoHtml(empty, ytUrl);
+      }
+    }
+    return empty;
+  }
+}
+
+function renderGoalVideoDialogContent(goal, mode) {
+  const hasMp4 = Boolean(goal.clip && goal.clip.mp4Url);
+  const activeMode = mode === "replay" ? "replay" : "video";
+  state.activeGoalTab = activeMode;
+  const ytQuery = encodeURIComponent(`${goal.matchLabel} ${goal.scorer} goal highlights`);
+  const ytUrl = `https://www.youtube.com/results?search_query=${ytQuery}`;
+  const lookupKey = getGoalLookupKey(goal);
+  const cachedLookup = state.goalVideoLookupCache.get(lookupKey) || null;
+
+  const tabsHtml = `<div class="goal-video-tabs" role="tablist">
+    <button class="goal-video-tab${activeMode === "video" ? " active" : ""}" type="button" data-goal-dialog-tab="video">🎥 Real Video${hasMp4 && goal.clip.duration ? ` (${escapeHtml(goal.clip.duration)})` : ""}</button>
+    <button class="goal-video-tab${activeMode === "replay" ? " active" : ""}" type="button" data-goal-dialog-tab="replay">🎬 2D Animated Replay</button>
+  </div>`;
+
+  let playerHtml = "";
+  if (activeMode === "video") {
+    if (hasMp4) {
+      playerHtml = `<div class="goal-player-wrap">
         <video class="goal-mp4-player" controls autoplay playsinline${goal.clip.thumbnail ? ` poster="${escapeHtml(goal.clip.thumbnail)}"` : ""}>
           <source src="${escapeHtml(goal.clip.mp4Url)}" type="video/mp4">
         </video>
         <p class="goal-player-note">Short official clip via ESPN${goal.clip.webUrl ? ` · <a href="${escapeHtml(goal.clip.webUrl)}" target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>` : ""}</p>
-      </div>`
-    : `<div class="goal-canvas-wrap">
-        <canvas id="goal-replay-canvas" width="640" height="380" aria-label="Animated 2D goal replay"></canvas>
-        <p class="goal-player-note">Simulated 2D replay using real shot &amp; net coordinates from official match tracking.${!hasMp4 ? " Official TV footage isn’t included for this league feed." : ""}</p>
       </div>`;
+    } else if (cachedLookup) {
+      playerHtml = `<div id="goal-real-video-slot">${buildEmbeddedVideoHtml(cachedLookup, ytUrl)}</div>`;
+    } else {
+      playerHtml = `<div id="goal-real-video-slot">
+        <div class="goal-video-loading">
+          <div class="ai-loading-pulse" aria-label="Finding real goal video">
+            <span></span><span></span><span class="short"></span>
+          </div>
+          <p>🔎 Searching for a verified real goal / highlight video…</p>
+          <button class="goal-action-btn" type="button" data-goal-dialog-tab="replay">🎬 Watch 2D Replay While Loading</button>
+        </div>
+      </div>`;
+    }
+  } else {
+    playerHtml = `<div class="goal-canvas-wrap">
+      <canvas id="goal-replay-canvas" width="640" height="380" aria-label="Animated 2D goal replay"></canvas>
+      <p class="goal-player-note">Simulated 2D replay using real shot &amp; net coordinates from official match tracking.</p>
+    </div>`;
+  }
 
   elements.goalVideoBody.innerHTML = `
     <p class="player-detail-kicker">⚽ GOAL · ${escapeHtml(goal.clock)} · ${escapeHtml(goal.teamName)}</p>
@@ -6242,13 +6368,16 @@ function renderGoalVideoDialogContent(goal, mode) {
     ${playerHtml}
     ${goal.text ? `<p class="goal-dialog-desc">${escapeHtml(goal.text)}</p>` : ""}
     <div class="goal-dialog-actions">
-      ${activeMode === "replay" ? `<button class="info-btn" type="button" data-replay-goal-canvas>↻ Replay Goal</button>` : ""}
+      ${activeMode === "replay" ? `<button class="info-btn" type="button" data-replay-goal-canvas>↻ Replay Goal</button>` : `<button class="info-btn info-btn--ghost" type="button" data-goal-dialog-tab="replay">🎬 Switch to 2D Replay</button>`}
       <a class="info-btn info-btn--ghost" href="${ytUrl}" target="_blank" rel="noopener noreferrer">▶ Watch Official Highlights on YouTube ↗</a>
     </div>
   `;
 
   if (activeMode === "replay") {
     startGoalCanvasReplay(goal);
+  } else if (!hasMp4 && !cachedLookup) {
+    const reqId = ++state.goalVideoLookupRequest;
+    fetchRealGoalVideo(goal, reqId);
   }
 }
 
@@ -6260,6 +6389,7 @@ function openGoalVideoDialog(goal, preferredMode = "video") {
   if (!goal || !elements.goalVideoDialog || !elements.goalVideoBody) return;
   stopGoalVideoPlayback();
   state.activeGoalReplay = goal;
+  state.activeGoalAlternateIndex = 0;
   renderGoalVideoDialogContent(goal, preferredMode);
   if (!elements.goalVideoDialog.open) elements.goalVideoDialog.showModal();
 }
@@ -6281,6 +6411,13 @@ if (elements.goalVideoDialog) {
 }
 if (elements.goalVideoBody) {
   elements.goalVideoBody.addEventListener("click", (event) => {
+    const altBtn = event.target.closest("[data-goal-alt-index]");
+    if (altBtn && state.activeGoalReplay) {
+      state.activeGoalAlternateIndex = Number(altBtn.dataset.goalAltIndex) || 0;
+      stopGoalVideoPlayback();
+      renderGoalVideoDialogContent(state.activeGoalReplay, "video");
+      return;
+    }
     const tabBtn = event.target.closest("[data-goal-dialog-tab]");
     if (tabBtn && state.activeGoalReplay) {
       stopGoalVideoPlayback();

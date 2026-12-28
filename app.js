@@ -305,6 +305,8 @@ const state = {
   realFacePending: new Set(),
   playerCareerValueCache: new Map(),
   activePlayerValueHistory: null,
+  leagueStatsGroup: "all",
+  expandedStatCards: new Set(),
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -1241,10 +1243,21 @@ async function loadStandings(force = false) {
   renderStandings();
 }
 
+function inferStatGroup(idOrName) {
+  const key = String(idOrName || "").toLowerCase();
+  if (/clean[\s_-]?sheet|save|conceded|keeper/.test(key)) return "goalkeeping";
+  if (/block|intercept|tackle|clearance|foul|card|recovery/.test(key)) return "defending";
+  if (/pass|chance|key[\s_-]?pass|cross|through/.test(key)) return "passing";
+  return "attacking";
+}
+
 function mapLeagueStatCategory(category) {
+  const id = category.name || category.abbreviation || category.displayName;
+  const name = (category.displayName || category.name || "Player statistics").replace(/\s+leaders$/i, "");
   return {
-    id: category.name || category.abbreviation || category.displayName,
-    name: (category.displayName || category.name || "Player statistics").replace(/\s+leaders$/i, ""),
+    id,
+    name,
+    group: category.group || inferStatGroup(`${id} ${name}`),
     leaders: (category.leaders || []).map((leader) => {
       const ath = leader.athlete || {};
       const athId = String(ath.id || "");
@@ -1259,20 +1272,86 @@ function mapLeagueStatCategory(category) {
         teamLogos: ath.team && ath.team.logos || [],
         teamLogo: ath.team && ath.team.logo || "",
         value: leader.value ?? leader.displayValue ?? "—",
+        subLabel: leader.subLabel || "",
         detail: leader.displayValue || ""
       };
     })
   };
 }
 
+function findTeamLogoFromStandings(leagueId, teamName) {
+  const rows = state.standings.get(leagueId) || [];
+  const norm = normalizeIntelName(teamName);
+  if (!norm || !rows.length) return { teamId: "", teamLogo: "", teamLogos: [] };
+  const exact = rows.find((r) => normalizeIntelName(r.team) === norm);
+  if (exact) return { teamId: String(exact.teamId || ""), teamLogo: exact.teamLogo || "", teamLogos: exact.teamLogos || [] };
+  const partial = rows.find((r) => {
+    const rn = normalizeIntelName(r.team);
+    return rn && (rn.includes(norm) || norm.includes(rn));
+  });
+  return partial ? { teamId: String(partial.teamId || ""), teamLogo: partial.teamLogo || "", teamLogos: partial.teamLogos || [] } : { teamId: "", teamLogo: "", teamLogos: [] };
+}
+
 async function fetchLeagueStats(league) {
   const apiSlug = await resolveCompetitionApiSlug(league);
-  const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/statistics`;
-  const data = await fetchJson(url);
-  const categories = (data.stats || []).map(mapLeagueStatCategory)
+  const [richRes, espnRes] = await Promise.allSettled([
+    location.protocol === "file:"
+      ? Promise.resolve(null)
+      : fetch(`/api/league-stats?league=${encodeURIComponent(apiSlug)}`).then((r) => (r.ok ? r.json() : null)),
+    fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(apiSlug)}/statistics`).catch(() => null)
+  ]);
+
+  const richData = richRes.status === "fulfilled" ? richRes.value : null;
+  const espnData = espnRes.status === "fulfilled" ? espnRes.value : null;
+  const espnCategories = (espnData && Array.isArray(espnData.stats) ? espnData.stats : [])
+    .map(mapLeagueStatCategory)
     .filter((category) => category.leaders.length);
-  if (!categories.length) throw new Error(`No player leader stats were returned for ${league.name}.`);
-  return { season: data.season && data.season.displayName || "", categories };
+
+  // Build quick ESPN athleteId + team logo lookup from ESPN leaders
+  const espnLookup = new Map();
+  for (const cat of espnCategories) {
+    for (const l of cat.leaders) {
+      const k = normalizeIntelName(l.name);
+      if (k && l.athleteId && !espnLookup.has(k)) {
+        espnLookup.set(k, {
+          athleteId: l.athleteId,
+          teamId: l.teamId || "",
+          teamLogo: l.teamLogo || "",
+          teamLogos: Array.isArray(l.teamLogos) ? l.teamLogos : []
+        });
+      }
+    }
+  }
+
+  if (richData && richData.supported && Array.isArray(richData.categories) && richData.categories.length) {
+    const categories = richData.categories.map((cat) => ({
+      id: cat.id,
+      name: cat.name,
+      group: cat.group || inferStatGroup(`${cat.id} ${cat.name}`),
+      leaders: (cat.leaders || []).map((l) => {
+        const espnInfo = espnLookup.get(normalizeIntelName(l.name)) || null;
+        const standingInfo = findTeamLogoFromStandings(league.id, l.team || "");
+        return {
+          athleteId: espnInfo ? espnInfo.athleteId : "",
+          fotmobId: l.fotmobId || "",
+          headshot: l.headshot || "",
+          name: l.name,
+          team: l.team || "",
+          teamId: (espnInfo && espnInfo.teamId) || standingInfo.teamId || "",
+          teamLogos: (espnInfo && espnInfo.teamLogos && espnInfo.teamLogos.length) ? espnInfo.teamLogos : standingInfo.teamLogos,
+          teamLogo: (espnInfo && espnInfo.teamLogo) || standingInfo.teamLogo || "",
+          value: l.value,
+          subLabel: l.subLabel || "",
+          detail: l.subLabel || ""
+        };
+      })
+    }));
+    const seasonLabel = (espnData && espnData.season && espnData.season.displayName) || "2026-27 Season";
+    return { season: `${seasonLabel} · 14 stat boards`, categories };
+  }
+
+  if (!espnCategories.length) throw new Error(`No player leader stats were returned for ${league.name}.`);
+  return { season: espnData && espnData.season && espnData.season.displayName || "", categories: espnCategories };
 }
 
 async function loadLeagueStats(force = false) {
@@ -3133,36 +3212,82 @@ function renderLeagueStats() {
     return;
   }
 
+  const activeGroup = state.leagueStatsGroup || "all";
+  const groupButtons = [
+    ["all", "All Stats"],
+    ["attacking", "⚽ Attacking"],
+    ["passing", "🎯 Passing"],
+    ["defending", "🛡️ Defending"],
+    ["goalkeeping", "🧤 Goalkeeping"]
+  ];
+  const filterBarHtml = `<div class="stats-group-bar" role="tablist" aria-label="Filter player stat categories">
+    ${groupButtons.map(([id, label]) => `<button class="tool-btn${activeGroup === id ? " active" : ""}" type="button" role="tab" aria-selected="${activeGroup === id}" data-stats-group="${id}">${label}</button>`).join("")}
+  </div>`;
+
+  const categoryOrderList = [
+    "goals", "assists", "rating", "shots", "shotsOnTarget", "dribbles",
+    "accuratePasses", "chancesCreated",
+    "blocks", "interceptions", "tackles", "clearances",
+    "cleanSheets", "saves"
+  ];
   const categoryOrder = (category) => {
-    const key = category.id.toLowerCase();
+    const exactIdx = categoryOrderList.indexOf(category.id);
+    if (exactIdx !== -1) return exactIdx;
+    const key = String(category.id || "").toLowerCase();
     if (key.includes("goal") && !key.includes("conceded")) return 0;
     if (key.includes("assist")) return 1;
-    if (key.includes("cleansheet") || key.includes("clean_sheet")) return 2;
-    return 3;
+    if (key.includes("shot")) return 3;
+    if (key.includes("dribble")) return 5;
+    if (key.includes("pass")) return 6;
+    if (key.includes("block")) return 8;
+    if (key.includes("intercept")) return 9;
+    if (key.includes("tackle")) return 10;
+    if (key.includes("clean")) return 12;
+    if (key.includes("save")) return 13;
+    return 20;
   };
 
   const leadersToHydrate = [];
-  elements.leagueStatsContent.innerHTML = successful.map((league) => {
+  elements.leagueStatsContent.innerHTML = filterBarHtml + successful.map((league) => {
     const data = state.leagueStats.get(league.id);
-    const categories = [...data.categories].sort((a, b) => categoryOrder(a) - categoryOrder(b));
-    const hasCleanSheets = categories.some((category) => /clean[\s_-]?sheets?/i.test(`${category.id} ${category.name}`));
+    const allCats = [...data.categories].sort((a, b) => categoryOrder(a) - categoryOrder(b));
+    const categories = activeGroup === "all"
+      ? allCats
+      : allCats.filter((cat) => (cat.group || inferStatGroup(`${cat.id} ${cat.name}`)) === activeGroup);
+
+    if (!categories.length) {
+      return `<section class="league-leaders">
+        <header><span class="league-symbol">${league.mark}</span><h3>${escapeHtml(league.name)}</h3><span>${escapeHtml(league.country)}</span></header>
+        <div class="empty-state"><strong>No ${escapeHtml(activeGroup)} leaderboards available for ${escapeHtml(league.name)}</strong>Try switching to All Stats above.</div>
+      </section>`;
+    }
+
     const cards = categories.map((category) => {
-      const rows = [...category.leaders]
-        .sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
-        .slice(0, 5);
+      const cardKey = `${league.id}:${category.id}`;
+      const isExpanded = state.expandedStatCards.has(cardKey);
+      const maxRows = isExpanded ? 25 : 15;
+      const allLeaders = category.leaders || [];
+      const rows = allLeaders.slice(0, maxRows);
+      const hasMore = allLeaders.length > 15;
       return `<section class="leader-card">
-        <h4>${escapeHtml(category.name)}</h4>
+        <div class="leader-card-head">
+          <h4>${escapeHtml(category.name)}</h4>
+          <span class="leader-card-count">Top ${rows.length}</span>
+        </div>
         <ol>${rows.map((leader, index) => {
-          leadersToHydrate.push({ name: leader.name, team: leader.team || "" });
+          const isFotmob = leader.headshot && leader.headshot.includes("fotmob.com");
+          if (!isFotmob) {
+            leadersToHydrate.push({ name: leader.name, team: leader.team || "" });
+          }
           const mvKey = realFaceKey(leader.name, leader.team || "");
           const cachedInfo = getCachedRealFaceEntry(leader.name, leader.team || "");
           const mvText = cachedInfo && cachedInfo.marketValue ? cachedInfo.marketValue : "";
           const faceHtml = renderPlayerFaceAvatar({
             name: leader.name,
-            id: leader.athleteId || leader.name,
+            id: leader.athleteId || leader.fotmobId || leader.name,
             team: leader.team || "",
             headshot: leader.headshot || "",
-            teamColor: "#22c55e",
+            teamColor: leader.teamColor || "#22c55e",
             sizeClass: "stats-face-wrap--sm"
           });
           return `
@@ -3171,21 +3296,16 @@ function renderLeagueStats() {
               ${faceHtml}
               <span class="leader-player">
                 <strong>${escapeHtml(leader.name)}</strong>
-                <small>${clubBadge(leader, "club-badge--leader")}<span>${escapeHtml(leader.team || "Club unavailable")}</span><span class="leader-mv-pill" data-mv-key="${escapeHtml(mvKey)}"${mvText ? "" : " hidden"}>${escapeHtml(mvText)}</span></small>
+                <small>${clubBadge(leader, "club-badge--leader")}<span>${escapeHtml(leader.team || "Club unavailable")}</span>${leader.subLabel ? `<span class="leader-sub-stat">· ${escapeHtml(leader.subLabel)}</span>` : ""}<span class="leader-mv-pill" data-mv-key="${escapeHtml(mvKey)}"${mvText ? "" : " hidden"}>${escapeHtml(mvText)}</span></small>
               </span>
             </button>
             <strong class="leader-value">${escapeHtml(leader.value)}</strong>
           </li>
         `;
         }).join("")}</ol>
+        ${hasMore ? `<button class="leader-expand-btn" type="button" data-toggle-stat-expand="${escapeHtml(cardKey)}">${isExpanded ? "▲ Show Top 15" : `▼ Show Top ${Math.min(25, allLeaders.length)}`}</button>` : ""}
       </section>`;
     });
-    if (!hasCleanSheets) {
-      cards.push(`<section class="leader-card leader-unavailable">
-        <h4>Clean sheets</h4>
-        <p>This statistic is not available in the current league leaders data.</p>
-      </section>`);
-    }
     return `<section class="league-leaders">
       <header><span class="league-symbol">${league.mark}</span><h3>${escapeHtml(league.name)}</h3><span>${escapeHtml(league.country)}</span></header>
       <div class="leader-grid">${cards.join("")}</div>
@@ -3194,7 +3314,7 @@ function renderLeagueStats() {
     .map((league) => `<div class="empty-state"><strong>${escapeHtml(league.name)} stats unavailable</strong>${escapeHtml(state.leagueStats.get(league.id).error)}</div>`)
     .join("");
   if (leadersToHydrate.length) {
-    requestRealPlayerFaces(leadersToHydrate.slice(0, 40));
+    requestRealPlayerFaces(leadersToHydrate.slice(0, 30));
   }
 }
 
@@ -4276,7 +4396,7 @@ function renderTeamPlayerStatsTab(detail, athletes) {
     <div class="team-player-stats-shell">
       <div class="leader-grid team-leader-cards">
         ${leaderSpecs.map((spec) => {
-          const rows = [...athletes].filter((p) => spec.fn(p) > 0).sort((a, b) => spec.fn(b) - spec.fn(a)).slice(0, 5);
+          const rows = [...athletes].filter((p) => spec.fn(p) > 0).sort((a, b) => spec.fn(b) - spec.fn(a)).slice(0, 10);
           return `
             <section class="leader-card">
               <h4>${spec.title}</h4>
@@ -5852,7 +5972,7 @@ document.querySelector(".player-dialog-close").addEventListener("click", () => {
 state.playerDialog.addEventListener("click", (event) => {
   if (event.target === state.playerDialog) state.playerDialog.close();
 });
-elements.playerDialogBody.addEventListener("click", (event) => {
+state.playerDialogBody.addEventListener("click", (event) => {
   const valDot = event.target.closest("[data-val-idx]");
   if (valDot && state.activePlayerValueHistory) {
     const idx = Number(valDot.dataset.valIdx);
@@ -5915,42 +6035,120 @@ state.playerDialogBody.addEventListener("mouseover", (event) => {
   }
 });
 
+async function openStatsPlayerDialog({ name, athleteId, team, teamId, leagueId, headshot }) {
+  const bestHeadshot = getCachedRealFace(name, team) || headshot || "";
+  if (athleteId) {
+    openGlobalPlayerDialog({
+      kind: "player",
+      id: athleteId,
+      name,
+      teamId,
+      teamName: team,
+      leagueSlug: leagueId,
+      headshot: bestHeadshot
+    });
+    return;
+  }
+
+  const reqId = ++state.playerProfileRequest;
+  const cachedVal = state.playerCareerValueCache.get(realFaceKey(name, team)) || null;
+  const fallbackAiKey = `player:stats:${normalizeIntelName(name)}:${normalizeIntelName(team)}`;
+  state.playerDialogBody.innerHTML = `
+    <div class="player-dialog-hero player-dialog-hero--compact">
+      ${renderPlayerFaceAvatar({ name, id: name, team, headshot: bestHeadshot, teamColor: "#22c55e", sizeClass: "stats-face-wrap--lg", extraClass: "player-dialog-face-img" })}
+      <div class="player-dialog-hero-copy">
+        <p class="player-detail-kicker">${escapeHtml(formatLeagueLabel(leagueId, "League Leader"))}</p>
+        <h2 id="player-dialog-title">${escapeHtml(name)}</h2>
+        ${team ? `<p class="player-detail-team">${escapeHtml(team)}</p>` : ""}
+      </div>
+    </div>
+    <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(cachedVal, !cachedVal)}</div>
+    <div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({ title: "AI Player Scout", briefing: state.aiCache.get(fallbackAiKey) || null, loading: !state.aiCache.get(fallbackAiKey), refreshAttr: `data-ai-refresh-player="${escapeHtml(fallbackAiKey)}"` })}</div>
+    <h3 class="player-splits-title">Season &amp; competition stats</h3>
+    <p class="detail-empty" id="stats-player-lookup-note">Looking up full season &amp; competition profile…</p>
+  `;
+  if (!state.playerDialog.open) state.playerDialog.showModal();
+
+  // Start Transfermarkt career value lookup immediately in parallel
+  loadPlayerTransferValueSlot(reqId, name, team);
+
+  // Try resolving ESPN athleteId so we can load the full ESPN bio + stats table
+  let resolvedId = "";
+  try {
+    const searchData = await fetchJson(`https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(name)}&type=player&sport=soccer&limit=8`);
+    const items = (searchData && Array.isArray(searchData.items)) ? searchData.items : [];
+    const targetNorm = normalizeIntelName(name);
+    const teamNorm = normalizeIntelName(team);
+    let bestItem = null;
+    let bestScore = 0;
+    for (const it of items) {
+      if (!it || !it.id || it.sport !== "soccer") continue;
+      const iNorm = normalizeIntelName(it.displayName || it.name || "");
+      const iTeam = normalizeIntelName((it.teamRelationships && it.teamRelationships[0] && it.teamRelationships[0].core && (it.teamRelationships[0].core.displayName || it.teamRelationships[0].core.name)) || it.subtitle || "");
+      let sc = 0;
+      if (iNorm === targetNorm) sc += 100;
+      else if (targetNorm.split(" ").pop() === iNorm.split(" ").pop()) sc += 40;
+      if (teamNorm && iTeam && (iTeam.includes(teamNorm) || teamNorm.includes(iTeam))) sc += 60;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestItem = it;
+      }
+    }
+    if (bestItem && bestScore >= 40) resolvedId = String(bestItem.id);
+  } catch {}
+
+  if (reqId !== state.playerProfileRequest) return;
+
+  if (resolvedId) {
+    openGlobalPlayerDialog({
+      kind: "player",
+      id: resolvedId,
+      name,
+      teamId,
+      teamName: team,
+      leagueSlug: leagueId,
+      headshot: bestHeadshot
+    });
+    return;
+  }
+
+  // No ESPN match: still render AI Player Scout cleanly and update note
+  const note = state.playerDialogBody.querySelector("#stats-player-lookup-note");
+  if (note) note.textContent = "Full ESPN competition split table isn't indexed for this player yet — see their Career Transfer Value & AI Scout above.";
+  loadPlayerAiSlot(reqId, fallbackAiKey, {
+    name,
+    teamName: team || "Club",
+    leagueName: formatLeagueLabel(leagueId, "League"),
+    context: "global"
+  });
+}
+
 if (elements.leagueStatsContent) {
   elements.leagueStatsContent.addEventListener("click", (event) => {
+    const groupBtn = event.target.closest("[data-stats-group]");
+    if (groupBtn) {
+      state.leagueStatsGroup = groupBtn.dataset.statsGroup || "all";
+      renderLeagueStats();
+      return;
+    }
+    const expandBtn = event.target.closest("[data-toggle-stat-expand]");
+    if (expandBtn) {
+      const key = expandBtn.dataset.toggleStatExpand;
+      if (state.expandedStatCards.has(key)) state.expandedStatCards.delete(key);
+      else state.expandedStatCards.add(key);
+      renderLeagueStats();
+      return;
+    }
     const btn = event.target.closest("[data-stats-player-name]");
     if (!btn) return;
-    const pName = btn.dataset.statsPlayerName || "Player";
-    const pId = btn.dataset.statsPlayerId || "";
-    const pTeam = btn.dataset.statsPlayerTeam || "";
-    const pTeamId = btn.dataset.statsTeamId || "";
-    const pLeagueId = btn.dataset.statsLeagueId || "eng.1";
-    const pHeadshot = getCachedRealFace(pName, pTeam) || btn.dataset.statsHeadshot || "";
-    if (pId) {
-      openGlobalPlayerDialog({
-        kind: "player",
-        id: pId,
-        name: pName,
-        teamId: pTeamId,
-        teamName: pTeam,
-        leagueSlug: pLeagueId,
-        headshot: pHeadshot
-      });
-    } else {
-      const reqId = ++state.playerProfileRequest;
-      state.playerDialogBody.innerHTML = `
-        <div class="player-dialog-hero player-dialog-hero--compact">
-          ${renderPlayerFaceAvatar({ name: pName, id: pName, team: pTeam, headshot: pHeadshot, teamColor: "#22c55e", sizeClass: "stats-face-wrap--lg", extraClass: "player-dialog-face-img" })}
-          <div class="player-dialog-hero-copy">
-            <p class="player-detail-kicker">${escapeHtml(formatLeagueLabel(pLeagueId, "League Leader"))}</p>
-            <h2 id="player-dialog-title">${escapeHtml(pName)}</h2>
-            ${pTeam ? `<p class="player-detail-team">${escapeHtml(pTeam)}</p>` : ""}
-          </div>
-        </div>
-        <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(null, true)}</div>
-      `;
-      if (!state.playerDialog.open) state.playerDialog.showModal();
-      loadPlayerTransferValueSlot(reqId, pName, pTeam);
-    }
+    openStatsPlayerDialog({
+      name: btn.dataset.statsPlayerName || "Player",
+      athleteId: btn.dataset.statsPlayerId || "",
+      team: btn.dataset.statsPlayerTeam || "",
+      teamId: btn.dataset.statsTeamId || "",
+      leagueId: btn.dataset.statsLeagueId || "eng.1",
+      headshot: btn.dataset.statsHeadshot || ""
+    });
   });
 }
 

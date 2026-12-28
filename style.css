@@ -4761,3 +4761,84 @@ h1 { font-size: 42px; }
     justify-self: start;
   }
 }
+
+/* Expanded League Stats Filter Bar & Top 15/25 Cards */
+.stats-group-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 16px 2px;
+}
+
+.leader-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+}
+
+.leader-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.leader-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.leader-card-head h4 {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.leader-card-count {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(139, 226, 138, 0.12);
+  border: 1px solid rgba(139, 226, 138, 0.3);
+  color: #bbf7d0;
+  font: 600 10px "DM Mono", monospace;
+}
+
+.leader-card ol {
+  max-height: 620px;
+  overflow-y: auto;
+}
+
+.team-leader-cards .leader-card li {
+  grid-template-columns: 22px 28px minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.leader-sub-stat {
+  color: #93a797;
+  font: 500 10px "DM Mono", monospace;
+  white-space: nowrap;
+}
+
+.leader-expand-btn {
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: rgba(20, 28, 22, 0.9);
+  color: var(--green);
+  font: 600 11.5px "DM Mono", monospace;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.leader-expand-btn:hover {
+  background: rgba(30, 48, 34, 0.95);
+}
+
+@media (max-width: 640px) {
+  .leader-grid {
+    grid-template-columns: 1fr;
+  }
+  .stats-group-bar {
+    padding: 12px 12px 2px;
+  }
+}

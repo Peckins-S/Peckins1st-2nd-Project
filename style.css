@@ -6161,3 +6161,380 @@ h1 {
     padding: 12px 10px 18px;
   }
 }
+
+/* =========================================================================
+   STADIUM GLASS & EDITORIAL POLISH (v20)
+   Ambient stadium lighting, specular borders, podium badges & motion
+   ========================================================================= */
+:root {
+  --bg: #090c10;
+  --surface: rgba(17, 22, 29, 0.9);
+  --surface-elevated: rgba(23, 30, 39, 0.94);
+  --surface-hover: rgba(30, 39, 50, 0.95);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --green: #34d399;
+  --green-glow: rgba(52, 211, 153, 0.28);
+}
+
+/* Ambient stadium floodlight backdrop */
+body {
+  background-color: #090c10;
+  background-image:
+    radial-gradient(ellipse 900px 440px at 18% -8%, rgba(52, 211, 153, 0.12), transparent 64%),
+    radial-gradient(ellipse 760px 420px at 88% -6%, rgba(56, 189, 248, 0.08), transparent 62%),
+    radial-gradient(ellipse 680px 380px at 50% 110%, rgba(16, 185, 129, 0.055), transparent 65%);
+  background-attachment: fixed;
+}
+
+/* Sleek custom scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(52, 211, 153, 0.45);
+}
+
+/* Topbar specular glass & glowing nav indicator */
+.topbar {
+  background: rgba(9, 12, 16, 0.78);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 30px rgba(0, 0, 0, 0.32);
+}
+
+.brand-mark svg {
+  transition: transform 0.2s ease, filter 0.2s ease;
+}
+
+.brand:hover .brand-mark svg {
+  transform: scale(1.06);
+  filter: drop-shadow(0 0 10px rgba(52, 211, 153, 0.4));
+}
+
+.primary-link.selected::after {
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.75);
+}
+
+/* Heading polish */
+h1 {
+  background: linear-gradient(180deg, #ffffff 0%, #c8d3e1 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+h1 .match-count {
+  -webkit-text-fill-color: var(--muted);
+}
+
+/* Specular glass cards */
+.scoreboard,
+.team-panel,
+.leader-card,
+.season-hero-card,
+.ai-briefing-card,
+.player-value-card {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 30px -10px rgba(0, 0, 0, 0.48);
+}
+
+.scoreboard {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* Subtle dot-grid stadium texture on hero panels */
+.team-hero,
+.match-hero {
+  background-image:
+    radial-gradient(circle at 12% 0%, color-mix(in srgb, var(--club-accent, #34d399) 24%, transparent), transparent 56%),
+    radial-gradient(circle at 92% 100%, rgba(56, 189, 248, 0.08), transparent 48%),
+    radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+  background-color: #0e1319;
+}
+
+.match-hero-score {
+  padding: 6px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: rgba(9, 12, 16, 0.72);
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Date pills elevated glow */
+.date-button {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.date-button.selected {
+  background: linear-gradient(160deg, rgba(52, 211, 153, 0.2), rgba(16, 185, 129, 0.08));
+  border-color: rgba(52, 211, 153, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(167, 243, 208, 0.25),
+    0 4px 16px rgba(52, 211, 153, 0.16);
+}
+
+/* League headers with subtle emerald wash */
+.league-heading,
+.table-league h3 {
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.075) 0%, rgba(20, 26, 34, 0.96) 36%, rgba(16, 21, 28, 0.96) 100%);
+}
+
+/* Match row craft: left emerald hover rail + score pill + live halo */
+.match-row {
+  position: relative;
+}
+
+.match-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--green);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.match-row:hover::before {
+  opacity: 1;
+}
+
+.match-status.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+.match-status.live::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f87171;
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.85);
+}
+
+.scores.has-score {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Standings table: top-4 accent & #1 gold leader badge */
+.standings-table tbody tr {
+  position: relative;
+  transition: background 0.14s ease;
+}
+
+.standings-table tbody tr:hover {
+  background: rgba(52, 211, 153, 0.055);
+}
+
+.standings-view .table-league tbody tr:first-child td:first-child {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.standings-view .table-league tbody tr:nth-child(-n+4) td:first-child {
+  box-shadow: inset 3px 0 0 rgba(52, 211, 153, 0.72);
+}
+
+.standings-view .table-league tbody tr:first-child td:first-child {
+  box-shadow: inset 3px 0 0 #facc15;
+}
+
+/* Unified segmented Apple-style Standings Year Selector */
+.standings-season-controls {
+  gap: 0;
+  padding: 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(9, 12, 16, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.standings-season-controls .season-nav-btn {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.standings-season-controls .standings-season-select {
+  height: 30px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  padding: 0 12px;
+}
+
+/* Podium rank badges (Gold / Silver / Bronze) in Stats Leaderboards */
+.leader-card li .leader-rank {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.leader-card li:nth-child(1) .leader-rank {
+  background: rgba(250, 204, 21, 0.18);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fde68a;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.2);
+}
+
+.leader-card li:nth-child(2) .leader-rank {
+  background: rgba(203, 213, 225, 0.14);
+  border: 1px solid rgba(203, 213, 225, 0.4);
+  color: #e2e8f0;
+}
+
+.leader-card li:nth-child(3) .leader-rank {
+  background: rgba(217, 119, 6, 0.16);
+  border: 1px solid rgba(251, 146, 60, 0.42);
+  color: #fed7aa;
+}
+
+.leader-card li:nth-child(1) {
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.065), transparent 65%);
+}
+
+/* Card hover elevation */
+.team-performer-card,
+.rumour-card,
+.injury-card,
+.goal-clip-card,
+.overview-rumour-row,
+.team-news-card {
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.team-performer-card:hover,
+.rumour-card:hover,
+.injury-card:hover,
+.goal-clip-card:hover,
+.overview-rumour-row:hover,
+.team-news-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(52, 211, 153, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 26px -12px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(52, 211, 153, 0.12);
+}
+
+/* Subtle polish on active chips & buttons */
+.tool-btn.active {
+  box-shadow: inset 0 1px 0 rgba(167, 243, 208, 0.22), 0 0 14px rgba(52, 211, 153, 0.14);
+}
+
+.global-search-box {
+  background: rgba(16, 21, 28, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px -10px rgba(0, 0, 0, 0.45);
+}
+
+.global-search-results {
+  background: rgba(14, 18, 24, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.68);
+}
+
+/* Crisp motion for panels & modals */
+@keyframes panelReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dialogPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .global-search-results:not([hidden]) {
+    animation: panelReveal 0.16s ease-out;
+  }
+  .player-dialog[open],
+  .goal-video-dialog[open],
+  .calendar-dialog[open] {
+    animation: dialogPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+/* Focus-visible ring for polished keyboard UX */
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid rgba(52, 211, 153, 0.65);
+  outline-offset: 2px;
+}
+
+/* Keep segmented year selector compact & seamless on mobile */
+@media (max-width: 720px) {
+  .standings-season-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .standings-season-controls .standings-season-select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .match-row::before {
+    display: none;
+  }
+}

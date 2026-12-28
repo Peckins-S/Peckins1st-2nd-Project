@@ -1949,7 +1949,7 @@ function renderMatchEvents(summary, match) {
   const isMasked = match && state.spoilerShield && match.state !== "pre" && !state.revealedMatchIds.has(match.id);
   if (isMasked) {
     return `<div class="spoiler-lineup-shield">
-      <strong>🙈 Goals, short videos &amp; timeline hidden by Spoiler Shield</strong>
+      <strong>Goals, videos &amp; timeline hidden by Spoiler Shield</strong>
       <p>Reveal this match when you’re ready to watch goals and see events.</p>
       <button class="tool-btn" type="button" data-reveal-lineup="${escapeHtml(match.id)}">Reveal goals &amp; match events</button>
     </div>`;
@@ -1965,7 +1965,7 @@ function renderMatchEvents(summary, match) {
   const goalsShowcaseHtml = goals.length
     ? `<section class="goals-showcase">
         <div class="goals-showcase-head">
-          <h3>🎬 Goals &amp; Short Videos</h3>
+          <h3>Goals &amp; Highlights</h3>
           <span class="team-panel-note">${goals.length} ${goals.length === 1 ? "goal" : "goals"}</span>
         </div>
         <div class="goal-clip-grid">
@@ -1982,7 +1982,7 @@ function renderMatchEvents(summary, match) {
                   <div class="goal-clip-pitch-thumb">
                     <span class="mini-pitch-line"></span>
                     <span class="mini-pitch-tag">VIDEO + 2D REPLAY</span>
-                    <span class="mini-pitch-min">⚽ ${escapeHtml(g.clock)}</span>
+                    <span class="mini-pitch-min">${escapeHtml(g.clock)}</span>
                   </div>
                   <span class="goal-play-overlay" aria-hidden="true">▶</span>
                 </button>`;
@@ -1991,14 +1991,14 @@ function renderMatchEvents(summary, match) {
                 ${previewHtml}
                 <div class="goal-clip-meta">
                   <div class="goal-clip-title-row">
-                    <span class="goal-min-badge">⚽ ${escapeHtml(g.clock)}</span>
+                    <span class="goal-min-badge">${escapeHtml(g.clock)}</span>
                     <strong>${escapeHtml(g.scorer)}${g.isOwnGoal ? " (OG)" : g.isPenalty ? " (P)" : ""}</strong>
                   </div>
                   <p class="goal-clip-club">${escapeHtml(g.teamName)}${g.assister ? ` · Assist: ${escapeHtml(g.assister)}` : ""}</p>
                   ${g.text ? `<p class="goal-clip-desc">${escapeHtml(g.text)}</p>` : ""}
                   <div class="goal-clip-actions">
-                    <button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="video">▶ Watch Real Video</button>
-                    <button class="goal-action-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">🎬 2D Replay</button>
+                    <button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="video">Watch Video</button>
+                    <button class="goal-action-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">2D Replay</button>
                   </div>
                 </div>
               </article>
@@ -2047,8 +2047,8 @@ function renderMatchEvents(summary, match) {
           <span class="timeline-time">${escapeHtml(clock || "•")}</span>
           <span class="timeline-copy">${escapeHtml([type, athlete, text].filter(Boolean).join(" · ") || "Match event")}</span>
           ${matchedGoal ? `<span class="timeline-goal-pills">
-            <button class="timeline-video-pill" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="video">▶ Real Video</button>
-            <button class="timeline-video-pill timeline-video-pill--2d" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="replay">🎬 2D</button>
+            <button class="timeline-video-pill" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="video">Video</button>
+            <button class="timeline-video-pill timeline-video-pill--2d" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="replay">2D</button>
           </span>` : ""}
         </li>`;
       }).join("")}</ol>`
@@ -2627,7 +2627,7 @@ function renderPlayerDetails(player, match) {
   const aiInitialHtml = isMasked
     ? `<div class="ai-briefing-card ai-briefing-card--masked">
         <div class="ai-briefing-head">
-          <span class="ai-kicker">✨ AI Player Scout</span>
+          <span class="ai-kicker">AI Player Scout</span>
           <span class="ai-engine-pill">Spoiler Shield</span>
         </div>
         <p class="ai-summary">AI match analysis is hidden while Spoiler Shield is ON so the match outcome isn’t spoiled.</p>
@@ -2814,10 +2814,10 @@ function getThrillerRating(match) {
   const total = home + away;
   const diff = Math.abs(home - away);
   if (total >= 4 || (total >= 3 && diff <= 1)) {
-    return { label: "🔥 Classic", className: "thriller--classic" };
+    return { label: "Classic", className: "thriller--classic" };
   }
   if (total >= 2 && diff <= 1) {
-    return { label: "⚡ Thriller", className: "thriller--good" };
+    return { label: "Thriller", className: "thriller--good" };
   }
   if (total === 1 || (total === 2 && diff === 0)) {
     return { label: "🍿 Tense", className: "thriller--tense" };
@@ -2897,7 +2897,7 @@ function renderMatch(match) {
     <article class="match-row" data-match-id="${escapeHtml(match.id)}">
       <div class="match-state">
         <span class="match-status ${status.className}">${escapeHtml(status.main)}</span>
-        ${liveDrama ? `<span class="drama-pulse-badge">⚡ 90+ DRAMA</span>` : ""}
+        ${liveDrama ? `<span class="drama-pulse-badge">90+ Drama</span>` : ""}
         ${hasBroadcast ? `<span class="broadcast-pill" title="Watch on ${escapeHtml(match.broadcasts.join(', '))}">📺 ${escapeHtml(match.broadcasts[0])}</span>` : ""}
         ${status.note ? `<span class="match-note">${escapeHtml(status.note)}</span>` : ""}
         ${match.provider === "openligadb" ? "" : `<div class="match-quick-links"><button class="match-detail-link" type="button" data-match-detail="${escapeHtml(match.id)}">Details</button><span class="match-link-dot" aria-hidden="true">·</span><button class="match-detail-link match-lineup-link" type="button" data-match-lineup="${escapeHtml(match.id)}">Lineups</button></div>`}
@@ -3218,10 +3218,10 @@ function renderLeagueStats() {
   const activeGroup = state.leagueStatsGroup || "all";
   const groupButtons = [
     ["all", "All Stats"],
-    ["attacking", "⚽ Attacking"],
-    ["passing", "🎯 Passing"],
-    ["defending", "🛡️ Defending"],
-    ["goalkeeping", "🧤 Goalkeeping"]
+    ["attacking", "Attacking"],
+    ["passing", "Passing"],
+    ["defending", "Defending"],
+    ["goalkeeping", "Goalkeeping"]
   ];
   const filterBarHtml = `<div class="stats-group-bar" role="tablist" aria-label="Filter player stat categories">
     ${groupButtons.map(([id, label]) => `<button class="tool-btn${activeGroup === id ? " active" : ""}" type="button" role="tab" aria-selected="${activeGroup === id}" data-stats-group="${id}">${label}</button>`).join("")}
@@ -3473,8 +3473,8 @@ const TEAM_TABS = [
   { id: "table", label: "Table" },
   { id: "fixtures", label: "Fixtures" },
   { id: "squad", label: "Squad" },
-  { id: "injuries", label: "🏥 Injuries" },
-  { id: "rumours", label: "🔥 Rumours" },
+  { id: "injuries", label: "Injuries" },
+  { id: "rumours", label: "Rumours" },
   { id: "player-stats", label: "Player stats" },
   { id: "team-stats", label: "Team stats" },
   { id: "transfers", label: "Transfers" },
@@ -4032,7 +4032,7 @@ function renderTeamOverview(detail, entry, athletes) {
         </div>
         <div class="team-mini-actions">
           <span class="team-ha-tag">${nextMatch.isHome ? "HOME" : "AWAY"}</span>
-          <button class="tool-btn" type="button" data-team-cal-id="${escapeHtml(nextMatch.id)}">📅 Add to Calendar</button>
+          <button class="tool-btn" type="button" data-team-cal-id="${escapeHtml(nextMatch.id)}">Add to Calendar</button>
           <button class="tool-btn" type="button" data-team-match-detail="${escapeHtml(nextMatch.id)}">Match centre</button>
         </div>
       </div>
@@ -4053,7 +4053,7 @@ function renderTeamOverview(detail, entry, athletes) {
         </div>
         <div class="team-mini-actions">
           <button class="tool-btn" type="button" data-team-match-detail="${escapeHtml(lastMatch.id)}">Match details</button>
-          <button class="tool-btn" type="button" data-team-match-lineup="${escapeHtml(lastMatch.id)}">⚽ Lineups &amp; Ratings</button>
+          <button class="tool-btn" type="button" data-team-match-lineup="${escapeHtml(lastMatch.id)}">Lineups &amp; Ratings</button>
         </div>
       </div>
     `
@@ -4157,7 +4157,7 @@ function renderTeamOverview(detail, entry, athletes) {
 
       <section class="team-panel">
         <div class="team-panel-head">
-          <h3>🏥 Injury Room</h3>
+          <h3>Injury Room</h3>
           <button class="team-panel-link" type="button" data-team-tab="injuries">All injuries →</button>
         </div>
         ${intelLoading
@@ -4178,18 +4178,18 @@ function renderTeamOverview(detail, entry, athletes) {
                         <span>${escapeHtml(item.injury || "Injury")}${retLabel ? ` · Est. ${escapeHtml(retLabel)}` : ""}</span>
                       </div>
                     </div>
-                    <span class="injury-status-pill ${statusMeta.cls}">${statusMeta.emoji} ${escapeHtml(item.statusLabel || statusMeta.label)}</span>
+                    <span class="injury-status-pill ${statusMeta.cls}">${escapeHtml(item.statusLabel || statusMeta.label)}</span>
                   </div>
                 `;
               }).join("")}</div>`
             : intel && intel.injuryListSupported
-              ? `<p class="detail-empty">✅ No injuries currently reported — full squad available.</p>`
+              ? `<p class="detail-empty">No injuries currently reported — full squad available.</p>`
               : `<p class="detail-empty">Check the Injuries tab for the latest fitness news updates.</p>`}
       </section>
 
       <section class="team-panel">
         <div class="team-panel-head">
-          <h3>🔥 Transfer Rumours</h3>
+          <h3>Transfer Rumours</h3>
           <button class="team-panel-link" type="button" data-team-tab="rumours">All rumours →</button>
         </div>
         ${intelLoading
@@ -4308,9 +4308,9 @@ function renderTeamSquadTab(detail, athletes) {
     <div class="team-squad-shell">
       <div class="team-panel squad-toolbar">
         <div class="squad-summary-pills">
-          <span class="squad-stat-pill">👥 ${athletes.length} Players</span>
-          <span class="squad-stat-pill">🎂 Avg age ${escapeHtml(avgAge)}</span>
-          <span class="squad-stat-pill">🌍 ${countries} Nationalities</span>
+          <span class="squad-stat-pill">${athletes.length} Players</span>
+          <span class="squad-stat-pill">Avg age ${escapeHtml(avgAge)}</span>
+          <span class="squad-stat-pill">${countries} Nationalities</span>
         </div>
         <label class="search-box squad-search-bar">
           <span class="sr-only">Filter squad</span>
@@ -4656,13 +4656,13 @@ function renderTeamTransfersTab(detail, entry) {
     ${(() => {
       const rumours = (entry.clubIntel && Array.isArray(entry.clubIntel.rumours)) ? entry.clubIntel.rumours.slice(0, 4) : [];
       if (entry.loadingClubIntel && !entry.clubIntel) {
-        return `<section class="team-panel team-panel--spaced"><div class="team-panel-head"><h3>🔥 Latest Club Rumours</h3><button class="team-panel-link" type="button" data-team-tab="rumours">All rumours →</button></div><div class="loading-state loading-state--compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading live transfer rumours…</span></div></section>`;
+        return `<section class="team-panel team-panel--spaced"><div class="team-panel-head"><h3>Latest Club Rumours</h3><button class="team-panel-link" type="button" data-team-tab="rumours">All rumours →</button></div><div class="loading-state loading-state--compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading live transfer rumours…</span></div></section>`;
       }
       if (!rumours.length) return "";
       return `
         <section class="team-panel team-panel--spaced">
           <div class="team-panel-head">
-            <h3>🔥 Latest Club Rumours</h3>
+            <h3>Latest Club Rumours</h3>
             <button class="team-panel-link" type="button" data-team-tab="rumours">View all rumours →</button>
           </div>
           <div class="rumours-grid rumours-grid--compact">
@@ -4860,9 +4860,9 @@ function formatReturnDateLabel(rawDate) {
 }
 
 function getInjuryStatusMeta(status) {
-  if (status === "suspended") return { cls: "is-suspended", emoji: "🟠", label: "Suspended" };
-  if (status === "doubtful") return { cls: "is-doubtful", emoji: "🟡", label: "Doubtful" };
-  return { cls: "is-out", emoji: "🔴", label: "Out" };
+  if (status === "suspended") return { cls: "is-suspended", emoji: "", label: "Suspended" };
+  if (status === "doubtful") return { cls: "is-doubtful", emoji: "", label: "Doubtful" };
+  return { cls: "is-out", emoji: "", label: "Out" };
 }
 
 function getRumourTagClass(category) {
@@ -5042,7 +5042,7 @@ function renderValueInspectorHtml(pt, isPeak = false) {
   const valLabel = pt.displayValue || formatEurCompact(pt.value);
   const bits = [pt.date, pt.age ? `Age ${pt.age}` : "", pt.club].filter(Boolean).join(" · ");
   return `
-    <span class="val-inspector-badge${isPeak ? " is-peak" : ""}">${isPeak ? "🏆 Peak" : "Snapshot"}</span>
+    <span class="val-inspector-badge${isPeak ? " is-peak" : ""}">${isPeak ? "Peak" : "Snapshot"}</span>
     <strong>${escapeHtml(valLabel)}</strong>
     <span class="val-inspector-meta">${escapeHtml(bits)}</span>
   `;
@@ -5053,7 +5053,7 @@ function renderPlayerTransferValueCard(data, loading) {
     return `
       <section class="player-value-card">
         <div class="player-value-head">
-          <h4>💰 Career Transfer Value</h4>
+          <h4>Career Transfer Value</h4>
           <span class="player-value-sub">Loading market value since pro debut…</span>
         </div>
         <div class="loading-state loading-state--compact" role="status">
@@ -5068,7 +5068,7 @@ function renderPlayerTransferValueCard(data, loading) {
     return `
       <section class="player-value-card">
         <div class="player-value-head">
-          <h4>💰 Career Transfer Value</h4>
+          <h4>Career Transfer Value</h4>
         </div>
         <p class="detail-empty">Career market value history isn't available for this player yet.</p>
       </section>
@@ -5125,7 +5125,7 @@ function renderPlayerTransferValueCard(data, loading) {
     <section class="player-value-card">
       <div class="player-value-head">
         <div>
-          <h4>💰 Career Transfer Value</h4>
+          <h4>Career Transfer Value</h4>
           <span class="player-value-sub">Since pro debut${data.debutDate ? ` (${escapeHtml(data.debutDate)}${data.debutAge ? ` · Age ${escapeHtml(data.debutAge)}` : ""})` : ""}</span>
         </div>
         <span class="player-value-live-pill">${escapeHtml(data.currentValue || last.displayValue || "—")}</span>
@@ -5291,7 +5291,7 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
   if (entry.loadingClubIntel && !entry.clubIntel) {
     return `
       <section class="team-panel">
-        <div class="team-panel-head"><h3>🏥 Injured &amp; Suspended Players</h3></div>
+        <div class="team-panel-head"><h3>Injured &amp; Suspended</h3></div>
         <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading live injury list &amp; fitness updates for ${escapeHtml(detail.teamName)}…</span></div>
       </section>
     `;
@@ -5307,7 +5307,7 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
     <div class="team-intel-shell">
       <section class="team-panel">
         <div class="team-panel-head">
-          <h3>🏥 Injury &amp; Suspension List · ${escapeHtml(detail.teamName)}</h3>
+          <h3>Injury &amp; Suspension List · ${escapeHtml(detail.teamName)}</h3>
           ${intel && intel.updatedAt ? `<span class="team-panel-note">Updated ${escapeHtml(formatRelativeIntelTime(intel.updatedAt))}</span>` : ""}
         </div>
         ${entry.clubIntelError && !intel ? `
@@ -5315,9 +5315,9 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
         ` : `
           <div class="team-kpi-strip injury-kpi-strip">
             <div class="team-kpi-box"><span>Sidelined</span><strong>${injuries.length}</strong></div>
-            <div class="team-kpi-box"><span>🔴 Out</span><strong>${outCount}</strong></div>
-            <div class="team-kpi-box"><span>🟡 Doubtful</span><strong>${doubtfulCount}</strong></div>
-            <div class="team-kpi-box"><span>🟠 Suspended</span><strong>${suspendedCount}</strong></div>
+            <div class="team-kpi-box"><span>Out</span><strong>${outCount}</strong></div>
+            <div class="team-kpi-box"><span>Doubtful</span><strong>${doubtfulCount}</strong></div>
+            <div class="team-kpi-box"><span>Suspended</span><strong>${suspendedCount}</strong></div>
           </div>
           ${injuries.length ? `
             <div class="injury-list">
@@ -5341,7 +5341,7 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
                           ${jerseyLabel ? `<span class="injury-jersey">${escapeHtml(jerseyLabel)}</span>` : ""}
                         </div>
                         <div class="injury-meta-row">
-                          <span class="injury-status-pill ${statusMeta.cls}">${statusMeta.emoji} ${escapeHtml(item.statusLabel || statusMeta.label)}</span>
+                          <span class="injury-status-pill ${statusMeta.cls}">${escapeHtml(item.statusLabel || statusMeta.label)}</span>
                           ${posLabel ? `<span class="injury-pos-chip">${escapeHtml(posLabel)}</span>` : ""}
                           <span class="injury-reason">${escapeHtml(item.injury || "Injury")}</span>
                         </div>
@@ -5357,7 +5357,7 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
               }).join("")}
             </div>
           ` : intel && intel.injuryListSupported ? `
-            <div class="empty-state"><strong>✅ No injuries currently reported</strong>${escapeHtml(detail.teamName)} appears to have a full squad available right now.</div>
+            <div class="empty-state"><strong>No injuries currently reported</strong>${escapeHtml(detail.teamName)} appears to have a full squad available right now.</div>
           ` : `
             <div class="empty-state"><strong>Live injury table unavailable for this competition</strong>Check the latest injury &amp; fitness news updates below.</div>
           `}
@@ -5366,7 +5366,7 @@ function renderTeamInjuriesTab(detail, entry, athletes, teamColor) {
 
       <section class="team-panel">
         <div class="team-panel-head">
-          <h3>📰 Latest Injury &amp; Fitness Updates</h3>
+          <h3>Latest Injury &amp; Fitness Updates</h3>
           <span class="team-panel-note">${injuryNews.length} stories</span>
         </div>
         ${injuryNews.length ? `
@@ -5398,7 +5398,7 @@ function renderTeamRumoursTab(detail, entry) {
   if (entry.loadingClubIntel && !entry.clubIntel) {
     return `
       <section class="team-panel">
-        <div class="team-panel-head"><h3>🔥 Transfer Rumours</h3></div>
+        <div class="team-panel-head"><h3>Transfer Rumours</h3></div>
         <div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Scanning live transfer rumours around ${escapeHtml(detail.teamName)}…</span></div>
       </section>
     `;
@@ -5421,7 +5421,7 @@ function renderTeamRumoursTab(detail, entry) {
   return `
     <section class="team-panel">
       <div class="team-panel-head">
-        <h3>🔥 Club Rumours · ${escapeHtml(detail.teamName)}</h3>
+        <h3>Transfer Rumours · ${escapeHtml(detail.teamName)}</h3>
         ${intel && intel.updatedAt ? `<span class="team-panel-note">Updated ${escapeHtml(formatRelativeIntelTime(intel.updatedAt))}</span>` : ""}
       </div>
       ${entry.clubIntelError && !intel ? `
@@ -5502,10 +5502,10 @@ function renderTeamDetail() {
         <div class="team-hero-info">
           <h2>${escapeHtml(detail.teamName)}</h2>
           <div class="team-hero-meta">
-            <span class="team-meta-pill">🏆 ${escapeHtml(standingSummary)}</span>
+            <span class="team-meta-pill">${escapeHtml(standingSummary)}</span>
             ${recordSummary ? `<span class="team-meta-pill">${escapeHtml(recordSummary)}</span>` : ""}
-            ${athletes.length ? `<span class="team-meta-pill">👥 ${athletes.length} squad players</span>` : ""}
-            ${injuryCount && injuryCount > 0 ? `<button class="team-meta-pill team-meta-pill--injury" type="button" data-team-tab="injuries">🏥 ${injuryCount} injured</button>` : ""}
+            ${athletes.length ? `<span class="team-meta-pill">${athletes.length} squad players</span>` : ""}
+            ${injuryCount && injuryCount > 0 ? `<button class="team-meta-pill team-meta-pill--injury" type="button" data-team-tab="injuries">${injuryCount} injured</button>` : ""}
           </div>
         </div>
       </div>
@@ -6478,7 +6478,7 @@ function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, err
   ].filter(Boolean);
 
   const clubButtonHtml = teamId
-    ? `<button class="tool-btn player-club-cta" type="button" data-open-player-club="${escapeHtml(teamId)}" data-team-name="${escapeHtml(teamName || "Club")}" data-league-id="${escapeHtml(leagueSlug)}" data-team-logo="${escapeHtml(teamLogoUrl)}">🏟️ Open ${escapeHtml(teamName || "Club")} Hub →</button>`
+    ? `<button class="tool-btn player-club-cta" type="button" data-open-player-club="${escapeHtml(teamId)}" data-team-name="${escapeHtml(teamName || "Club")}" data-league-id="${escapeHtml(leagueSlug)}" data-team-logo="${escapeHtml(teamLogoUrl)}">Open ${escapeHtml(teamName || "Club")} Hub →</button>`
     : "";
 
   const statsObj = overviewData && overviewData.statistics;
@@ -6614,7 +6614,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
     return `
       <div class="ai-briefing-card">
         <div class="ai-briefing-head">
-          <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
+          <span class="ai-kicker">${escapeHtml(title || "AI Analyst")}</span>
           <span class="ai-engine-pill">Analyzing…</span>
         </div>
         <div class="ai-loading-pulse" aria-label="Generating AI briefing">
@@ -6628,7 +6628,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
     return `
       <div class="ai-briefing-card">
         <div class="ai-briefing-head">
-          <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
+          <span class="ai-kicker">${escapeHtml(title || "AI Analyst")}</span>
           ${refreshBtn}
         </div>
         <p class="ai-summary">AI briefing is unavailable right now.</p>
@@ -7951,8 +7951,8 @@ function renderGoalVideoDialogContent(goal, mode) {
   const cachedLookup = state.goalVideoLookupCache.get(lookupKey) || null;
 
   const tabsHtml = `<div class="goal-video-tabs" role="tablist">
-    <button class="goal-video-tab${activeMode === "video" ? " active" : ""}" type="button" data-goal-dialog-tab="video">🎥 Real Video${hasMp4 && goal.clip.duration ? ` (${escapeHtml(goal.clip.duration)})` : ""}</button>
-    <button class="goal-video-tab${activeMode === "replay" ? " active" : ""}" type="button" data-goal-dialog-tab="replay">🎬 2D Animated Replay</button>
+    <button class="goal-video-tab${activeMode === "video" ? " active" : ""}" type="button" data-goal-dialog-tab="video">Video${hasMp4 && goal.clip.duration ? ` (${escapeHtml(goal.clip.duration)})` : ""}</button>
+    <button class="goal-video-tab${activeMode === "replay" ? " active" : ""}" type="button" data-goal-dialog-tab="replay">2D Replay</button>
   </div>`;
 
   let playerHtml = "";
@@ -8007,11 +8007,11 @@ function renderGoalVideoDialogContent(goal, mode) {
       <div class="goal-tactics-panel">
         <div class="goal-tactics-grid">
           <div class="goal-tactic-card goal-tactic-card--how">
-            <h4>⚽ How They Scored</h4>
+            <h4>How They Scored</h4>
             <p>${escapeHtml(tactics.howScored)}</p>
           </div>
           <div class="goal-tactic-card goal-tactic-card--mistake">
-            <h4>🚨 Opponent Mistake (${escapeHtml(goal.concedingTeam || "Defense")})</h4>
+            <h4>Opponent Mistake · ${escapeHtml(goal.concedingTeam || "Defense")}</h4>
             <p>${escapeHtml(tactics.opponentMistake)}</p>
           </div>
         </div>
@@ -8100,7 +8100,7 @@ if (elements.spoilerToggle) {
     state.spoilerShield = !state.spoilerShield;
     elements.spoilerToggle.classList.toggle("active", state.spoilerShield);
     elements.spoilerToggle.setAttribute("aria-pressed", String(state.spoilerShield));
-    elements.spoilerToggle.textContent = state.spoilerShield ? "🙈 Spoiler Shield: ON" : "🙈 Spoiler Shield: OFF";
+    elements.spoilerToggle.textContent = state.spoilerShield ? "Spoiler Shield: ON" : "Spoiler Shield: OFF";
     renderPage();
   });
 }

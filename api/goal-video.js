@@ -2,9 +2,30 @@ const CACHE = new Map();
 const MAX_CACHE_ENTRIES = 250;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 
-const BLOCKED_TITLE_RE = /\b(ea\s*fc|fc\s*2[4567]|fifa\s*2[0-9]|efootball|pes\s*20|gameplay|career\s*mode|watchalong|watch\s*along|live\s*stream|prediction|preview|press\s*conference|post-?match|interview|tactical\s*analysis|reaction)\b/i;
-const GOAL_WORD_RE = /\b(goal|goals|scores|scored|golazo|strike|header|volley|penalty|free\s*kick|curler|banger|rocket|finish)\b/i;
+const BLOCKED_TITLE_RE = /\b(ea\s*fc|fc\s*2[4567]|fifa\s*2[0-9]|efootball|pes\s*20|gameplay|career\s*mode|watchalong|watch\s*along|live\s*stream|prediction|preview|press\s*conference|post-?match|interview|tactical\s*analysis|fan\s*reaction|reaction|celebration|crying|says\b|to\s*stay|suffering|skills|all\s*touches|full\s*match|we\s*were|relegation\s*zone|starting\s*xi|podcast)\b/i;
+const GOAL_WORD_RE = /\b(goal|goals|scores|scored|golazo|strike|header|volley|penalty|free\s*kick|curler|banger|rocket|finish|equalizer|winner)\b/i;
 const OFFICIAL_CHANNEL_RE = /\b(nbc\s*sports|sky\s*sports|espn|fubo|cbs\s*sports|tnt\s*sports|dazn|premier\s*league|la\s*liga|laliga|serie\s*a|bundesliga|ligue\s*1|mls|uefa|official|football\s*club|fc)\b/i;
+
+const TEAM_ALIASES = {
+  "manchester united": ["man united", "man utd", "mufc"],
+  "manchester city": ["man city", "mcfc"],
+  "nottingham forest": ["nottm forest", "nott m forest", "forest"],
+  "tottenham hotspur": ["tottenham", "spurs"],
+  "wolverhampton wanderers": ["wolves", "wolverhampton"],
+  "paris saint germain": ["psg", "paris sg"],
+  "barcelona": ["barca", "fc barcelona"],
+  "internazionale": ["inter", "inter milan"],
+  "atletico madrid": ["atletico", "atleti"],
+  "bayern munich": ["bayern", "fc bayern"],
+  "newcastle united": ["newcastle"],
+  "west ham united": ["west ham"],
+  "brighton and hove albion": ["brighton"],
+  "brighton hove albion": ["brighton"],
+  "leeds united": ["leeds"],
+  "leicester city": ["leicester"],
+  "ipswich town": ["ipswich"],
+  "sheffield united": ["sheffield utd", "sheffield"]
+};
 
 function trimCache() {
   while (CACHE.size > MAX_CACHE_ENTRIES) {
@@ -53,10 +74,28 @@ function teamTokens(teamName) {
 }
 
 function matchesTeam(haystack, teamName) {
-  const full = normalize(teamName);
-  if (full.length >= 4 && haystack.includes(full)) return true;
+  const full = normalize(teamName).replace(/[^a-z0-9]+/g, " ").trim();
+  const hay = normalize(haystack).replace(/[^a-z0-9]+/g, " ").trim();
+  if (!full || !hay) return false;
+  if (full.length >= 4 && hay.includes(full)) return true;
+
+  // Check alias map (exact key or key contained in normalized team name)
+  for (const [canon, aliases] of Object.entries(TEAM_ALIASES)) {
+    if (full === canon || full.includes(canon) || aliases.some((a) => full === a)) {
+      if (hay.includes(canon)) return true;
+      if (aliases.some((a) => a.length >= 3 && hay.includes(a))) return true;
+    }
+  }
+
   const tokens = teamTokens(teamName);
-  return tokens.some((tok) => haystack.includes(tok));
+  return tokens.some((tok) => hay.includes(tok));
+}
+
+function getScorerLastName(name) {
+  const norm = normalize(name).replace(/[^a-z0-9\s]+/g, " ").trim();
+  if (!norm) return "";
+  const parts = norm.split(/\s+/).filter((p) => p.length >= 4);
+  return parts.length ? parts[parts.length - 1] : (norm.length >= 4 ? norm : "");
 }
 
 async function fetchYouTubeCandidates(query) {
@@ -113,32 +152,82 @@ function scoreCandidate(cand, ctx) {
   let score = 0;
 
   const scorerNorm = normalize(ctx.scorer);
-  const scorerParts = scorerNorm.split(/\s+/).filter((p) => p.length >= 4);
-  const lastName = scorerParts.length ? scorerParts[scorerParts.length - 1] : scorerNorm;
-  if (scorerNorm && ((scorerNorm.length >= 4 && titleNorm.includes(scorerNorm)) || (lastName.length >= 4 && titleNorm.includes(lastName)))) {
-    score += 45;
+  const lastName = getScorerLastName(ctx.scorer);
+  const hasFullScorer = Boolean(scorerNorm && scorerNorm.length >= 4 && titleNorm.includes(scorerNorm));
+  const hasLastName = Boolean(lastName && lastName.length >= 4 && titleNorm.includes(lastName));
+  const hasOurScorer = hasFullScorer || hasLastName;
+
+  const fullPos = hasFullScorer ? titleNorm.indexOf(scorerNorm) : -1;
+  const lastPos = hasLastName ? titleNorm.indexOf(lastName) : -1;
+  const scorerPos = fullPos !== -1 ? fullPos : lastPos;
+
+  const isHighlights = /\b(highlights?|all\s*goals|extended)\b/i.test(titleNorm);
+  const hasGoalWord = GOAL_WORD_RE.test(titleNorm);
+
+  if (ctx.scorer) {
+    const others = Array.isArray(ctx.otherScorerLastNames) ? ctx.otherScorerLastNames : [];
+    const matchedOtherPositions = [];
+    for (const oLast of others) {
+      const idx = titleNorm.indexOf(oLast);
+      if (idx !== -1) matchedOtherPositions.push(idx);
+    }
+
+    // Hard reject videos clearly about a different scorer in the same match
+    if (matchedOtherPositions.length > 0 && !hasOurScorer) {
+      return -120;
+    }
+
+    if (hasFullScorer) score += 60;
+    else if (hasLastName) score += 42;
+
+    if (hasOurScorer && hasGoalWord && scorerPos >= 0 && scorerPos < 34) {
+      score += 42; // Strong solo-scorer goal clip bonus
+    }
+
+    if (hasOurScorer && ctx.opponent && matchesTeam(titleNorm, ctx.opponent)) {
+      score += 28;
+    }
+
+    if (matchedOtherPositions.length > 0 && hasOurScorer) {
+      const earliestOther = Math.min(...matchedOtherPositions);
+      if (earliestOther < scorerPos) {
+        score -= 40; // Multi-goal reel listing the other scorer FIRST (e.g. "Tielemans & Rashford Goals")
+      } else {
+        score -= 18; // Still a multi-goal compilation rather than a solo goal clip
+      }
+    }
+
+    if (isHighlights) {
+      score -= 28; // Prefer solo goal clips over full match highlights reels
+    }
+  } else if (isHighlights) {
+    score += 18;
   }
 
-  if (GOAL_WORD_RE.test(titleNorm)) score += 20;
-  if (/\bhighlights\b/i.test(titleNorm)) score += 16;
+  if (hasGoalWord) score += 20;
 
   const hasHome = ctx.home ? matchesTeam(titleNorm, ctx.home) : false;
   const hasAway = ctx.away ? matchesTeam(titleNorm, ctx.away) : false;
-  if (hasHome && hasAway) score += 35;
-  else if (hasHome || hasAway) score += 12;
+  if (hasHome && hasAway) score += 24;
+  else if (hasHome || hasAway) score += 10;
+
+  // Reject videos mentioning neither our scorer nor both teams
+  if (ctx.scorer && !hasOurScorer && !(hasHome && hasAway)) {
+    return -50;
+  }
 
   if (cand.durationSec !== null && cand.durationSec > 0 && cand.durationSec <= 180) {
-    score += 22;
+    score += 24;
   } else if (cand.durationSec !== null && cand.durationSec <= 600) {
     score += 8;
   }
 
   if (OFFICIAL_CHANNEL_RE.test(normalize(cand.channel))) {
-    score += 25;
+    score += 15;
   }
 
-  if (ctx.year && titleNorm.includes(ctx.year)) score += 10;
-  else if (titleNorm.includes("2026") || titleNorm.includes("2025")) score += 6;
+  if (ctx.year && titleNorm.includes(ctx.year)) score += 8;
+  else if (titleNorm.includes("2026") || titleNorm.includes("2025")) score += 4;
 
   return score;
 }
@@ -183,6 +272,8 @@ module.exports = async function goalVideo(req, res) {
   const home = cleanParam(q.home, 60);
   const away = cleanParam(q.away, 60);
   const scorer = cleanParam(q.scorer, 60);
+  const opponent = cleanParam(q.opponent, 60);
+  const otherScorersRaw = cleanParam(q.otherScorers, 200);
   const league = cleanParam(q.league, 60);
   const year = /^\d{4}$/.test(cleanParam(q.year, 4)) ? cleanParam(q.year, 4) : "";
 
@@ -191,7 +282,15 @@ module.exports = async function goalVideo(req, res) {
     return res.status(400).json({ error: "Provide at least 'home' or 'scorer'." });
   }
 
-  const cacheKey = normalize(`${home}|${away}|${scorer}|${league}|${year}`);
+  const ourLast = getScorerLastName(scorer);
+  const otherScorerLastNames = [...new Set(
+    otherScorersRaw
+      .split(",")
+      .map((s) => getScorerLastName(s))
+      .filter((ln) => ln && ln.length >= 4 && ln !== ourLast)
+  )];
+
+  const cacheKey = normalize(`${home}|${away}|${scorer}|${opponent}|${otherScorerLastNames.join(",")}|${league}|${year}`);
   const cached = CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     res.setHeader("Cache-Control", "public, max-age=0, s-maxage=1800, stale-while-revalidate=1800");
@@ -199,10 +298,13 @@ module.exports = async function goalVideo(req, res) {
   }
 
   const queries = [];
+  if (scorer && opponent) {
+    queries.push(`${scorer} goal vs ${opponent} ${year}`.trim());
+  }
   if (scorer) {
     queries.push(`${scorer} goal ${home} ${away} ${year}`.trim());
   }
-  if (home || away) {
+  if (!scorer && (home || away)) {
     queries.push(`${home} vs ${away} ${league} highlights ${year}`.trim());
   }
 
@@ -217,12 +319,34 @@ module.exports = async function goalVideo(req, res) {
     }
   }
 
-  const ctx = { home, away, scorer, league, year };
-  const ranked = merged
+  const ctx = { home, away, scorer, opponent, otherScorerLastNames, league, year };
+  let ranked = merged
     .map((cand) => ({ cand, score: scoreCandidate(cand, ctx) }))
     .filter((x) => x.score >= 20)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 6);
+    .sort((a, b) => b.score - a.score);
+
+  // Fallback to match highlights only if fewer than 2 solo scorer candidates matched
+  const scorerMatchCount = scorer
+    ? ranked.filter((x) => {
+        const tn = normalize(x.cand.title);
+        return ourLast && tn.includes(ourLast);
+      }).length
+    : ranked.length;
+
+  if (scorer && scorerMatchCount < 2 && (home || away)) {
+    const hlList = await fetchYouTubeCandidates(`${home} vs ${away} ${league} highlights ${year}`.trim());
+    for (const item of hlList) {
+      if (seenIds.has(item.videoId)) continue;
+      seenIds.add(item.videoId);
+      merged.push(item);
+    }
+    ranked = merged
+      .map((cand) => ({ cand, score: scoreCandidate(cand, ctx) }))
+      .filter((x) => x.score >= 15)
+      .sort((a, b) => b.score - a.score);
+  }
+
+  ranked = ranked.slice(0, 8);
 
   const checks = await Promise.allSettled(
     ranked.map((x) => checkEmbeddable(x.cand.videoId))

@@ -1820,6 +1820,9 @@ function extractMatchGoals(summary, match) {
     goalsByTeam.set(key, (goalsByTeam.get(key) || 0) + 1);
   }
 
+  const nonGoalClipRe = /\b(press\s*conference|interview|wants?\s+.+\s+to\s+stay|should\s+not|relegation|post-?match|reacts?|reaction|pundit|explains?|preview|prediction|injury|lineup|starting\s*xi|podcast|says\b|game\s*highlights|full\s*highlights|match\s*highlights)\b/i;
+  const goalClipRe = /\b(goal|scores|scored|nets|strike|header|volley|free\s*kick|penalty|finish|equalizer|winner|curler|tap-?in|chip|rocket|golazo|puts\s+.+\s+ahead|doubles\s+the\s+lead|opens\s+the\s+scoring)\b/i;
+
   for (const goal of goals) {
     const scorerNorm = normalizeGoalText(goal.scorer);
     const scorerParts = scorerNorm.split(/\s+/).filter((p) => p.length >= 4);
@@ -1829,7 +1832,7 @@ function extractMatchGoals(summary, match) {
     const candidates = clips.filter((c) => !usedClipIds.has(c.id));
     let matched = candidates.find((c) => {
       const hay = normalizeGoalText(`${c.headline} ${c.description}`);
-      if (/game highlights|full highlights|match highlights/i.test(c.headline)) return false;
+      if (nonGoalClipRe.test(hay) || !goalClipRe.test(hay)) return false;
       return (scorerNorm.length >= 4 && hay.includes(scorerNorm))
         || (lastName.length >= 4 && hay.includes(lastName));
     });
@@ -1837,9 +1840,9 @@ function extractMatchGoals(summary, match) {
     if (!matched && goalsByTeam.get(teamNorm) === 1 && teamNorm.length >= 4) {
       matched = candidates.find((c) => {
         const hay = normalizeGoalText(`${c.headline} ${c.description}`);
-        return !/game highlights|full highlights|match highlights/i.test(c.headline)
+        return !nonGoalClipRe.test(hay)
           && hay.includes(teamNorm)
-          && /goal|scores|net|strike|header|volley|penalty/i.test(hay);
+          && goalClipRe.test(hay);
       });
     }
 
@@ -7832,7 +7835,7 @@ function startGoalCanvasReplay(goal) {
 }
 
 function getGoalLookupKey(goal) {
-  return `${goal.homeName}|${goal.awayName}|${goal.scorer}|${goal.leagueName}|${goal.matchYear}`.toLowerCase();
+  return `${goal.homeName}|${goal.awayName}|${goal.scorer}|${goal.clock || ""}|${goal.leagueName}|${goal.matchYear}`.toLowerCase();
 }
 
 function buildEmbeddedVideoHtml(lookupResult, ytUrl) {
@@ -7890,10 +7893,18 @@ async function fetchRealGoalVideo(goal, lookupReqId) {
     state.goalVideoLookupCache.set(key, empty);
     return empty;
   }
+  const ourNorm = normalizeGoalText(goal.scorer);
+  const otherScorers = [...new Set(
+    (state.goalReplayCache || [])
+      .map((g) => String((g && g.scorer) || "").trim())
+      .filter((name) => name && normalizeGoalText(name) !== ourNorm)
+  )];
   const params = new URLSearchParams({
     home: goal.homeName || "",
     away: goal.awayName || "",
     scorer: goal.scorer || "",
+    opponent: goal.concedingTeam || "",
+    otherScorers: otherScorers.join(","),
     league: goal.leagueName || "",
     year: goal.matchYear || ""
   });

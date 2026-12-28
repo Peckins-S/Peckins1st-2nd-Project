@@ -292,6 +292,10 @@ const state = {
   aiCache: new Map(),
   aiPending: new Set(),
   aiLastPlayerPayload: null,
+  goalReplayCache: [],
+  goalReplayRaf: 0,
+  activeGoalReplay: null,
+  activeGoalTab: "video",
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -299,6 +303,9 @@ const state = {
 const elements = {
   appLayout: document.querySelector("#fixtures"),
   headerDate: document.querySelector("#header-date"),
+  goalVideoDialog: document.querySelector("#goal-video-dialog"),
+  goalVideoBody: document.querySelector("#goal-video-body"),
+  goalVideoClose: document.querySelector("#goal-video-close"),
   globalSearch: document.querySelector("#global-search"),
   globalSearchInput: document.querySelector("#global-search-input"),
   globalSearchClear: document.querySelector("#global-search-clear"),
@@ -1507,23 +1514,205 @@ function getRelatedMatchMedia(summary, match) {
   }).slice(0, 6);
 }
 
+function normalizeGoalText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function formatVideoDuration(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return "";
+  const mins = Math.floor(s / 60);
+  const rem = Math.round(s % 60);
+  return `${mins}:${String(rem).padStart(2, "0")}`;
+}
+
+function extractMatchVideoClips(summary) {
+  const rawVideos = listFrom(summary && summary.videos);
+  const out = [];
+  const seen = new Set();
+  for (const item of rawVideos) {
+    if (!item || typeof item !== "object") continue;
+    const links = item.links || {};
+    const source = links.source || {};
+    const mp4Candidate = (source.HD && source.HD.href)
+      || (source.mezzanine && source.mezzanine.href)
+      || (source.SD && source.SD.href)
+      || (source.full && source.full.href)
+      || "";
+    const safeMp4Raw = safeEspnUrl(mp4Candidate, ["akamaized.net", "espncdn.com", "espn.com"]);
+    const mp4Url = safeMp4Raw && /\.mp4(?:[?#]|$)/i.test(safeMp4Raw) ? safeMp4Raw : "";
+    const webUrl = safeEspnUrl((links.web && links.web.href) || item.link, ["espn.com"]);
+    const thumbnail = safeEspnUrl(item.thumbnail, ["espncdn.com", "akamaized.net"]);
+    if (!mp4Url && !webUrl) continue;
+    const dedupeKey = mp4Url || webUrl;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({
+      id: String(item.id || dedupeKey),
+      headline: item.headline || item.description || "Match highlight",
+      description: item.description || "",
+      duration: formatVideoDuration(item.duration),
+      thumbnail,
+      mp4Url,
+      webUrl
+    });
+  }
+  return out;
+}
+
+function extractMatchGoals(summary, match) {
+  const events = getMatchEvents(summary);
+  const clips = extractMatchVideoClips(summary);
+  const usedClipIds = new Set();
+  const goals = [];
+
+  const isScoringEvent = (item) => {
+    if (!item || typeof item !== "object") return false;
+    const typeText = (item.type && (item.type.text || item.type.name)) || "";
+    if (/missed|saved|no goal|disallowed|offside/i.test(typeText)) return false;
+    if (item.scoringPlay === true) return true;
+    return /\bgoal\b|penalty\s*-\s*scored|own\s*goal/i.test(typeText);
+  };
+
+  for (const item of events) {
+    if (!isScoringEvent(item)) continue;
+    const typeText = (item.type && (item.type.text || item.type.name)) || "Goal";
+    const text = item.text || item.description || item.headline || item.shortText || "";
+    const shortText = item.shortText || "";
+    const clock = (item.clock && (item.clock.displayValue || item.clock.value))
+      || item.time || (item.period && item.period.displayValue) || "•";
+    const participants = Array.isArray(item.participants) ? item.participants : [];
+    const scorerFromPart = participants[0] && participants[0].athlete
+      ? (participants[0].athlete.displayName || participants[0].athlete.fullName || "")
+      : "";
+    const assisterFromPart = participants[1] && participants[1].athlete
+      ? (participants[1].athlete.displayName || participants[1].athlete.fullName || "")
+      : "";
+    const fallbackScorer = (item.athlete && (item.athlete.displayName || item.athlete.fullName))
+      || shortText.replace(/\s*(own\s*)?goal.*$/i, "").trim()
+      || "Goalscorer";
+    const scorer = scorerFromPart || fallbackScorer;
+    const assister = assisterFromPart || "";
+    const teamObj = item.team || {};
+    const teamId = teamObj.id ? String(teamObj.id) : "";
+    const isHome = match ? sameTeam(teamObj, match.home) : false;
+    const teamName = teamObj.displayName || teamObj.name
+      || (match ? (isHome ? (match.home.displayName || match.home.name) : (match.away.displayName || match.away.name)) : "Team");
+
+    const numOrNull = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const goal = {
+      id: String(item.id || `${clock}-${scorer}`),
+      clock: String(clock),
+      typeText,
+      text,
+      shortText,
+      scorer,
+      assister,
+      teamId,
+      teamName,
+      isHome,
+      matchLabel: match ? `${match.home.displayName || match.home.name} vs ${match.away.displayName || match.away.name}` : teamName,
+      leagueName: match && match.league ? match.league.name : "Football",
+      fieldX: numOrNull(item.fieldPositionX),
+      fieldY: numOrNull(item.fieldPositionY),
+      targetX: numOrNull(item.fieldPosition2X),
+      targetY: numOrNull(item.fieldPosition2Y),
+      goalY: numOrNull(item.goalPositionY),
+      isOwnGoal: /own\s*goal/i.test(`${typeText} ${shortText}`),
+      isPenalty: /penalty/i.test(`${typeText} ${shortText}`),
+      isHeader: /header|head\b/i.test(`${typeText} ${text}`),
+      isVolley: /volley/i.test(`${typeText} ${text}`),
+      clip: null
+    };
+    goals.push(goal);
+  }
+
+  // Match official ESPN short video clips to goals
+  const goalsByTeam = new Map();
+  for (const g of goals) {
+    const key = normalizeGoalText(g.teamName);
+    goalsByTeam.set(key, (goalsByTeam.get(key) || 0) + 1);
+  }
+
+  for (const goal of goals) {
+    const scorerNorm = normalizeGoalText(goal.scorer);
+    const scorerParts = scorerNorm.split(/\s+/).filter((p) => p.length >= 4);
+    const lastName = scorerParts.length ? scorerParts[scorerParts.length - 1] : scorerNorm;
+    const teamNorm = normalizeGoalText(goal.teamName);
+
+    const candidates = clips.filter((c) => !usedClipIds.has(c.id));
+    let matched = candidates.find((c) => {
+      const hay = normalizeGoalText(`${c.headline} ${c.description}`);
+      if (/game highlights|full highlights|match highlights/i.test(c.headline)) return false;
+      return (scorerNorm.length >= 4 && hay.includes(scorerNorm))
+        || (lastName.length >= 4 && hay.includes(lastName));
+    });
+
+    if (!matched && goalsByTeam.get(teamNorm) === 1 && teamNorm.length >= 4) {
+      matched = candidates.find((c) => {
+        const hay = normalizeGoalText(`${c.headline} ${c.description}`);
+        return !/game highlights|full highlights|match highlights/i.test(c.headline)
+          && hay.includes(teamNorm)
+          && /goal|scores|net|strike|header|volley|penalty/i.test(hay);
+      });
+    }
+
+    if (matched) {
+      goal.clip = matched;
+      usedClipIds.add(matched.id);
+    }
+  }
+
+  return { goals, clips, highlightClips: clips.filter((c) => !usedClipIds.has(c.id)) };
+}
+
 function renderRelatedMatchMedia(summary, match) {
+  const clips = extractMatchVideoClips(summary);
+  const inlineVideos = clips.filter((c) => c.mp4Url);
   const items = getRelatedMatchMedia(summary, match);
-  if (!items.length) {
+  if (!inlineVideos.length && !items.length) {
     return `<section class="match-media">
-      <h3>Related match coverage</h3>
-      <p class="media-note">No related images are available for this match yet.</p>
+      <h3>Match videos &amp; coverage</h3>
+      <p class="media-note">No related highlight videos or images are available for this match yet.</p>
     </section>`;
   }
+
+  const videoSection = inlineVideos.length
+    ? `<div class="match-video-grid">${inlineVideos.map((clip) => `
+        <article class="match-video-card">
+          <video class="match-media-video" controls preload="none" playsinline${clip.thumbnail ? ` poster="${escapeHtml(clip.thumbnail)}"` : ""}>
+            <source src="${escapeHtml(clip.mp4Url)}" type="video/mp4">
+          </video>
+          <div class="match-media-caption">
+            <small>Official clip${clip.duration ? ` · ${escapeHtml(clip.duration)}` : ""}</small>
+            <strong>${escapeHtml(clip.headline)}</strong>
+            ${clip.webUrl ? `<a class="match-video-ext" href="${escapeHtml(clip.webUrl)}" target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>` : ""}
+          </div>
+        </article>
+      `).join("")}</div>`
+    : "";
+
+  const articleSection = items.length
+    ? `<div class="match-media-grid">${items.map((item) => `
+        <a class="match-media-card" href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+          <img class="match-media-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer">
+          <span class="match-media-caption"><small>${escapeHtml(item.type)}</small><strong>${escapeHtml(item.title)}</strong></span>
+        </a>
+      `).join("")}</div>`
+    : "";
+
   return `<section class="match-media">
-    <h3>Related match coverage</h3>
-    <p class="media-note">These article or video previews may not show action from this match.</p>
-    <div class="match-media-grid">${items.map((item) => `
-      <a class="match-media-card" href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">
-        <img class="match-media-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer">
-        <span class="match-media-caption"><small>${escapeHtml(item.type)}</small><strong>${escapeHtml(item.title)}</strong></span>
-      </a>
-    `).join("")}</div>
+    <h3>Match videos &amp; coverage</h3>
+    ${videoSection}
+    ${articleSection ? `<p class="media-note">Related article &amp; video previews</p>${articleSection}` : ""}
   </section>`;
 }
 
@@ -1575,17 +1764,115 @@ async function loadMatchDetails(matchId, preserveTab = false) {
   }
 }
 
-function renderMatchEvents(summary) {
+function renderMatchEvents(summary, match) {
+  const isMasked = match && state.spoilerShield && match.state !== "pre" && !state.revealedMatchIds.has(match.id);
+  if (isMasked) {
+    return `<div class="spoiler-lineup-shield">
+      <strong>🙈 Goals, short videos &amp; timeline hidden by Spoiler Shield</strong>
+      <p>Reveal this match when you’re ready to watch goals and see events.</p>
+      <button class="tool-btn" type="button" data-reveal-lineup="${escapeHtml(match.id)}">Reveal goals &amp; match events</button>
+    </div>`;
+  }
+
   const events = getMatchEvents(summary);
-  if (!events.length) return `<p class="detail-empty">Match events are not available for this fixture yet.</p>`;
-  return `<ol class="event-timeline">${events.slice(-40).reverse().map((item) => {
-    const clock = item.clock && (item.clock.displayValue || item.clock.value)
-      || item.time || item.period && item.period.displayValue || "";
-    const type = item.type && (item.type.text || item.type.name) || "";
-    const athlete = item.athlete && (item.athlete.displayName || item.athlete.fullName) || "";
-    const text = item.text || item.description || item.headline || item.shortText || "";
-    return `<li class="timeline-event"><span class="timeline-time">${escapeHtml(clock || "•")}</span><span>${escapeHtml([type, athlete, text].filter(Boolean).join(" · ") || "Match event")}</span></li>`;
-  }).join("")}</ol>`;
+  const { goals, highlightClips } = extractMatchGoals(summary, match);
+  state.goalReplayCache = goals;
+
+  const goalById = new Map();
+  goals.forEach((g, idx) => goalById.set(g.id, idx));
+
+  const goalsShowcaseHtml = goals.length
+    ? `<section class="goals-showcase">
+        <div class="goals-showcase-head">
+          <h3>🎬 Goals &amp; Short Videos</h3>
+          <span class="team-panel-note">${goals.length} ${goals.length === 1 ? "goal" : "goals"}</span>
+        </div>
+        <div class="goal-clip-grid">
+          ${goals.map((g, idx) => {
+            const hasVideo = Boolean(g.clip && g.clip.mp4Url);
+            const thumb = g.clip && g.clip.thumbnail ? g.clip.thumbnail : "";
+            const previewHtml = hasVideo
+              ? `<button class="goal-clip-thumb-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="video" aria-label="Watch ${escapeHtml(g.scorer)} goal video">
+                  ${thumb ? `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(g.scorer)} goal clip" loading="lazy" referrerpolicy="no-referrer">` : `<div class="goal-clip-pitch-thumb"><span>⚽ ${escapeHtml(g.clock)}</span></div>`}
+                  <span class="goal-play-overlay" aria-hidden="true">▶</span>
+                  ${g.clip.duration ? `<span class="goal-duration-pill">${escapeHtml(g.clip.duration)}</span>` : `<span class="goal-duration-pill">MP4</span>`}
+                </button>`
+              : `<button class="goal-clip-thumb-btn goal-clip-thumb-btn--replay" type="button" data-open-goal-index="${idx}" data-goal-mode="replay" aria-label="Play ${escapeHtml(g.scorer)} 2D goal replay">
+                  <div class="goal-clip-pitch-thumb">
+                    <span class="mini-pitch-line"></span>
+                    <span class="mini-pitch-tag">2D GOAL REPLAY</span>
+                    <span class="mini-pitch-min">⚽ ${escapeHtml(g.clock)}</span>
+                  </div>
+                  <span class="goal-play-overlay" aria-hidden="true">▶</span>
+                </button>`;
+            return `
+              <article class="goal-clip-card">
+                ${previewHtml}
+                <div class="goal-clip-meta">
+                  <div class="goal-clip-title-row">
+                    <span class="goal-min-badge">⚽ ${escapeHtml(g.clock)}</span>
+                    <strong>${escapeHtml(g.scorer)}${g.isOwnGoal ? " (OG)" : g.isPenalty ? " (P)" : ""}</strong>
+                  </div>
+                  <p class="goal-clip-club">${escapeHtml(g.teamName)}${g.assister ? ` · Assist: ${escapeHtml(g.assister)}` : ""}</p>
+                  ${g.text ? `<p class="goal-clip-desc">${escapeHtml(g.text)}</p>` : ""}
+                  <div class="goal-clip-actions">
+                    ${hasVideo
+                      ? `<button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="video">▶ Watch Short Video</button>
+                         <button class="goal-action-btn" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">🎬 2D Replay</button>`
+                      : `<button class="goal-action-btn goal-action-btn--primary" type="button" data-open-goal-index="${idx}" data-goal-mode="replay">▶ Watch Goal Replay</button>`}
+                  </div>
+                </div>
+              </article>
+            `;
+          }).join("")}
+        </div>
+      </section>`
+    : "";
+
+  const extraHighlightsHtml = highlightClips.filter((c) => c.mp4Url).length
+    ? `<section class="goals-showcase goals-showcase--extra">
+        <div class="goals-showcase-head">
+          <h3>🎥 Official Match Highlights</h3>
+        </div>
+        <div class="match-video-grid">
+          ${highlightClips.filter((c) => c.mp4Url).slice(0, 3).map((clip) => `
+            <article class="match-video-card">
+              <video class="match-media-video" controls preload="none" playsinline${clip.thumbnail ? ` poster="${escapeHtml(clip.thumbnail)}"` : ""}>
+                <source src="${escapeHtml(clip.mp4Url)}" type="video/mp4">
+              </video>
+              <div class="match-media-caption">
+                <small>Official clip${clip.duration ? ` · ${escapeHtml(clip.duration)}` : ""}</small>
+                <strong>${escapeHtml(clip.headline)}</strong>
+              </div>
+            </article>
+          `).join("")}
+        </div>
+      </section>`
+    : "";
+
+  if (!events.length && !goals.length) {
+    return `${extraHighlightsHtml}<p class="detail-empty">Match events are not available for this fixture yet.</p>`;
+  }
+
+  const timelineHtml = events.length
+    ? `<ol class="event-timeline">${events.slice(-40).reverse().map((item) => {
+        const clock = item.clock && (item.clock.displayValue || item.clock.value)
+          || item.time || item.period && item.period.displayValue || "";
+        const type = item.type && (item.type.text || item.type.name) || "";
+        const athlete = item.athlete && (item.athlete.displayName || item.athlete.fullName) || "";
+        const text = item.text || item.description || item.headline || item.shortText || "";
+        const goalIdx = goalById.has(String(item.id || "")) ? goalById.get(String(item.id || "")) : -1;
+        const matchedGoal = goalIdx >= 0 ? goals[goalIdx] : null;
+        const hasMp4 = Boolean(matchedGoal && matchedGoal.clip && matchedGoal.clip.mp4Url);
+        return `<li class="timeline-event${matchedGoal ? " timeline-event--goal" : ""}">
+          <span class="timeline-time">${escapeHtml(clock || "•")}</span>
+          <span class="timeline-copy">${escapeHtml([type, athlete, text].filter(Boolean).join(" · ") || "Match event")}</span>
+          ${matchedGoal ? `<button class="timeline-video-pill" type="button" data-open-goal-index="${goalIdx}" data-goal-mode="${hasMp4 ? "video" : "replay"}">${hasMp4 ? "▶ Goal Video" : "🎬 Replay"}</button>` : ""}
+        </li>`;
+      }).join("")}</ol>`
+    : "";
+
+  return `${goalsShowcaseHtml}${extraHighlightsHtml}${timelineHtml}`;
 }
 
 function computePlayerRating(player, side, match) {
@@ -2271,7 +2558,7 @@ function renderMatchDetails() {
     ? `<p class="detail-empty">Loading match details…</p>`
     : state.detailError
       ? `<p class="detail-error">Match details could not be loaded: ${escapeHtml(state.detailError)}</p>`
-      : state.detailTab === "overview" ? renderMatchEvents(summary)
+      : state.detailTab === "overview" ? renderMatchEvents(summary, match)
         : state.detailTab === "lineups" ? renderLineups(summary, match)
           : state.detailTab === "stats" ? renderStatistics(summary, match)
             : renderRelatedMatchMedia(summary, match);
@@ -4513,6 +4800,13 @@ if (elements.teamDetailContent) {
 }
 
 elements.detailContent.addEventListener("click", (event) => {
+  const goalBtn = event.target.closest("[data-open-goal-index]");
+  if (goalBtn) {
+    const idx = Number(goalBtn.dataset.openGoalIndex);
+    const goal = state.goalReplayCache[idx];
+    if (goal) openGoalVideoDialog(goal, goalBtn.dataset.goalMode || "video");
+    return;
+  }
   const revealLineup = event.target.closest("[data-reveal-lineup]");
   if (revealLineup) {
     state.revealedMatchIds.add(revealLineup.dataset.revealLineup);
@@ -5598,6 +5892,404 @@ if (elements.calendarDialogClose) {
 if (elements.calendarDialog) {
   elements.calendarDialog.addEventListener("click", (event) => {
     if (event.target === elements.calendarDialog) elements.calendarDialog.close();
+  });
+}
+
+/* -------------------------------------------------------------------------
+   Goal Video Player & Interactive 2D Animated Goal Replay Engine
+   ------------------------------------------------------------------------- */
+function stopGoalVideoPlayback() {
+  if (state.goalReplayRaf) {
+    cancelAnimationFrame(state.goalReplayRaf);
+    state.goalReplayRaf = 0;
+  }
+  if (elements.goalVideoBody) {
+    elements.goalVideoBody.querySelectorAll("video").forEach((v) => {
+      try { v.pause(); } catch {}
+    });
+  }
+}
+
+function buildGoalReplayCoords(goal) {
+  // Normalize ESPN soccer coordinates (fieldX ~50..100 attacking half, fieldY ~0..100 width)
+  const rawX = goal.fieldX != null ? goal.fieldX : 88;
+  const rawY = goal.fieldY != null ? goal.fieldY : (goal.isPenalty ? 50 : 44);
+  const clampedX = Math.max(58, Math.min(97, rawX < 50 ? 100 - rawX : rawX));
+  const clampedY = Math.max(12, Math.min(88, rawY));
+
+  let netYNorm = 50;
+  if (goal.goalY != null) {
+    netYNorm = Math.max(20, Math.min(80, goal.goalY));
+  } else if (goal.targetY != null) {
+    netYNorm = Math.max(20, Math.min(80, goal.targetY));
+  } else {
+    netYNorm = clampedY < 50 ? 63 : 37;
+  }
+
+  return {
+    startX: Math.max(54, clampedX - (goal.assister ? 16 : 9)),
+    startY: goal.assister
+      ? Math.max(14, Math.min(86, clampedY + (clampedY < 50 ? 20 : -20)))
+      : Math.max(16, Math.min(84, clampedY + (clampedY < 50 ? 6 : -6))),
+    shotX: clampedX,
+    shotY: clampedY,
+    netYNorm,
+    curveDir: clampedY < 50 ? -1 : 1
+  };
+}
+
+function startGoalCanvasReplay(goal) {
+  if (state.goalReplayRaf) cancelAnimationFrame(state.goalReplayRaf);
+  const canvas = elements.goalVideoBody && elements.goalVideoBody.querySelector("#goal-replay-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = 640;
+  const H = 380;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const coords = buildGoalReplayCoords(goal);
+  // Map attacking half (x: 50..104 -> canvas x: 40..570, y: 0..100 -> canvas y: 28..352)
+  const mapX = (fx) => 40 + ((fx - 50) / 54) * 530;
+  const mapY = (fy) => 28 + (fy / 100) * 324;
+
+  const goalLineX = mapX(100);
+  const goalTopY = mapY(36);
+  const goalBotY = mapY(64);
+  const goalMidY = (goalTopY + goalBotY) / 2;
+  const netDepth = 28;
+  const netTargetY = goalTopY + ((coords.netYNorm - 20) / 60) * (goalBotY - goalTopY);
+
+  const pStartX = mapX(coords.startX);
+  const pStartY = mapY(coords.startY);
+  const pShotX = mapX(coords.shotX);
+  const pShotY = mapY(coords.shotY);
+
+  const totalMs = 4600;
+  const startTime = performance.now();
+
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+  const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+  function drawPitch(netRipple = 0) {
+    // Rich stadium turf stripes
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, "#10321b");
+    grad.addColorStop(1, "#0b2413");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    for (let i = 0; i < 8; i += 1) {
+      if (i % 2 === 0) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.032)";
+        ctx.fillRect(40 + i * 66.25, 28, 66.25, 324);
+      }
+    }
+
+    ctx.strokeStyle = "rgba(232, 250, 232, 0.55)";
+    ctx.lineWidth = 2;
+    // Outer pitch
+    ctx.strokeRect(40, 28, goalLineX - 40, 324);
+    // Penalty area
+    const boxLeft = mapX(83);
+    const boxTop = mapY(20);
+    const boxH = mapY(80) - boxTop;
+    ctx.strokeRect(boxLeft, boxTop, goalLineX - boxLeft, boxH);
+    // 6-yard box
+    const sixLeft = mapX(94);
+    const sixTop = mapY(34);
+    const sixH = mapY(66) - sixTop;
+    ctx.strokeRect(sixLeft, sixTop, goalLineX - sixLeft, sixH);
+    // Penalty spot & arc
+    const penX = mapX(88.5);
+    ctx.fillStyle = "rgba(232, 250, 232, 0.7)";
+    ctx.beginPath();
+    ctx.arc(penX, goalMidY, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(penX, goalMidY, 54, Math.PI * 0.69, Math.PI * 1.31);
+    ctx.stroke();
+
+    // Goal net mesh with ripple effect when ball hits
+    const backX = goalLineX + netDepth + netRipple;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+    ctx.beginPath();
+    ctx.moveTo(goalLineX, goalTopY);
+    ctx.lineTo(backX, goalTopY + netRipple * 0.15);
+    ctx.lineTo(backX, goalBotY - netRipple * 0.15);
+    ctx.lineTo(goalLineX, goalBotY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 1;
+    for (let y = goalTopY + 10; y < goalBotY; y += 10) {
+      ctx.beginPath();
+      ctx.moveTo(goalLineX, y);
+      ctx.lineTo(backX, y);
+      ctx.stroke();
+    }
+    for (let x = goalLineX + 7; x < backX; x += 7) {
+      ctx.beginPath();
+      ctx.moveTo(x, goalTopY);
+      ctx.lineTo(x, goalBotY);
+      ctx.stroke();
+    }
+
+    // Crisp goal posts
+    ctx.strokeStyle = "#f8fff8";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(goalLineX, goalTopY);
+    ctx.lineTo(backX, goalTopY);
+    ctx.lineTo(backX, goalBotY);
+    ctx.lineTo(goalLineX, goalBotY);
+    ctx.stroke();
+  }
+
+  function drawPlayerDot(x, y, fill, ring, label) {
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + 7, 10, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = ring;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    if (label) {
+      ctx.fillStyle = "#f4fbf4";
+      ctx.font = "600 11px 'DM Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(label, x, y - 16);
+    }
+  }
+
+  function drawBall(x, y, lift = 0) {
+    const r = 6.5 + lift * 0.14;
+    ctx.fillStyle = "rgba(0,0,0,0.36)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + 6, Math.max(4, 6 - lift * 0.12), 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#172119";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(x, y - lift, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function frame(now) {
+    const elapsed = Math.min(totalMs, now - startTime);
+    const buildT = Math.min(1, elapsed / 1100);
+    const shotT = Math.max(0, Math.min(1, (elapsed - 1100) / 950));
+    const celebT = Math.max(0, Math.min(1, (elapsed - 2050) / 900));
+
+    const ripple = celebT > 0 ? Math.sin(celebT * Math.PI * 5) * (1 - celebT) * 14 : 0;
+    drawPitch(ripple);
+
+    // Subtle broadcast pill top-left
+    ctx.fillStyle = "rgba(10, 16, 12, 0.78)";
+    ctx.beginPath();
+    ctx.roundRect(14, 12, 185, 26, 6);
+    ctx.fill();
+    ctx.fillStyle = "#8be28a";
+    ctx.font = "700 11px 'DM Mono', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(`90+MIN · ${goal.clock} · ${goal.isHeader ? "HEADER" : goal.isVolley ? "VOLLEY" : goal.isPenalty ? "PENALTY" : "GOAL"}`, 23, 29);
+
+    // Ball & player positions
+    const shotE = easeOutCubic(shotT);
+    const buildE = easeInOut(buildT);
+
+    // Draw trajectory trail
+    if (elapsed > 200) {
+      ctx.strokeStyle = "rgba(139, 226, 138, 0.48)";
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pStartX, pStartY);
+      ctx.lineTo(pShotX, pShotY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (shotT > 0) {
+      const ctrlX = (pShotX + goalLineX) / 2;
+      const ctrlY = (pShotY + netTargetY) / 2 + coords.curveDir * (goal.isPenalty ? 4 : 20);
+      const bx = (1 - shotE) * (1 - shotE) * pShotX + 2 * (1 - shotE) * shotE * ctrlX + shotE * shotE * (goalLineX + 12);
+      const by = (1 - shotE) * (1 - shotE) * pShotY + 2 * (1 - shotE) * shotE * ctrlY + shotE * shotE * netTargetY;
+
+      ctx.strokeStyle = "rgba(255, 232, 120, 0.85)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(pShotX, pShotY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+      ctx.stroke();
+    }
+
+    // Goalkeeper dives slightly late / opposite or toward net
+    const diveSide = netTargetY > goalMidY ? 1 : -1;
+    const gkY = goalMidY + easeOutCubic(shotT) * diveSide * 26;
+    const gkX = goalLineX - 8;
+    drawPlayerDot(gkX, gkY, "#f6c85f", "#1e1a0c", "GK");
+
+    // Scorer & assister
+    const scorerX = goal.assister ? pShotX - 18 + buildE * 18 : pStartX + buildE * (pShotX - pStartX);
+    const scorerY = goal.assister ? pShotY + (goal.curveDir * 6) * (1 - buildE) : pStartY + buildE * (pShotY - pStartY);
+    if (goal.assister) {
+      drawPlayerDot(pStartX, pStartY, "#5db7ff", "#0e2233", goal.assister.split(/\s+/).slice(-1)[0]);
+    }
+    drawPlayerDot(scorerX, scorerY, "#8be28a", "#0f2912", goal.scorer.split(/\s+/).slice(-1)[0]);
+
+    // Ball position & loft arc
+    if (shotT === 0) {
+      const bx = pStartX + buildE * (pShotX - pStartX);
+      const by = pStartY + buildE * (pShotY - pStartY);
+      drawBall(bx, by, 0);
+    } else {
+      const ctrlX = (pShotX + goalLineX) / 2;
+      const ctrlY = (pShotY + netTargetY) / 2 + coords.curveDir * (goal.isPenalty ? 4 : 20);
+      const bx = (1 - shotE) * (1 - shotE) * pShotX + 2 * (1 - shotE) * shotE * ctrlX + shotE * shotE * (goalLineX + 14);
+      const by = (1 - shotE) * (1 - shotE) * pShotY + 2 * (1 - shotE) * shotE * ctrlY + shotE * shotE * netTargetY;
+      const lift = Math.sin(shotT * Math.PI) * (goal.isHeader || goal.isVolley ? 26 : 16);
+      drawBall(bx, by, lift);
+
+      // Strike flash burst
+      if (shotT < 0.25) {
+        ctx.strokeStyle = `rgba(255, 240, 150, ${1 - shotT * 4})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(pShotX, pShotY, 12 + shotT * 80, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Celebration GOAL banner
+    if (celebT > 0) {
+      const alpha = Math.min(1, celebT * 2.5);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const bw = 380;
+      const bh = 66;
+      const bx = (W - bw) / 2;
+      const by = 18;
+      ctx.fillStyle = "rgba(14, 34, 18, 0.94)";
+      ctx.strokeStyle = "#8be28a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#8be28a";
+      ctx.font = "700 22px 'Space Grotesk', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`⚽ GOAL! ${goal.clock}`, W / 2, by + 30);
+      ctx.fillStyle = "#eef9ee";
+      ctx.font = "600 13px 'DM Sans', sans-serif";
+      ctx.fillText(`${goal.scorer} · ${goal.teamName}`, W / 2, by + 51);
+      ctx.restore();
+    }
+
+    if (elapsed < totalMs) {
+      state.goalReplayRaf = requestAnimationFrame(frame);
+    } else {
+      state.goalReplayRaf = 0;
+    }
+  }
+
+  state.goalReplayRaf = requestAnimationFrame(frame);
+}
+
+function renderGoalVideoDialogContent(goal, mode) {
+  const hasMp4 = Boolean(goal.clip && goal.clip.mp4Url);
+  const activeMode = mode === "video" && hasMp4 ? "video" : "replay";
+  state.activeGoalTab = activeMode;
+  const ytQuery = encodeURIComponent(`${goal.matchLabel} ${goal.scorer} goal highlights`);
+  const ytUrl = `https://www.youtube.com/results?search_query=${ytQuery}`;
+
+  const tabsHtml = hasMp4
+    ? `<div class="goal-video-tabs" role="tablist">
+        <button class="goal-video-tab${activeMode === "video" ? " active" : ""}" type="button" data-goal-dialog-tab="video">🎥 Official Video${goal.clip.duration ? ` (${escapeHtml(goal.clip.duration)})` : ""}</button>
+        <button class="goal-video-tab${activeMode === "replay" ? " active" : ""}" type="button" data-goal-dialog-tab="replay">🎬 2D Animated Replay</button>
+      </div>`
+    : "";
+
+  const playerHtml = activeMode === "video" && hasMp4
+    ? `<div class="goal-player-wrap">
+        <video class="goal-mp4-player" controls autoplay playsinline${goal.clip.thumbnail ? ` poster="${escapeHtml(goal.clip.thumbnail)}"` : ""}>
+          <source src="${escapeHtml(goal.clip.mp4Url)}" type="video/mp4">
+        </video>
+        <p class="goal-player-note">Short official clip via ESPN${goal.clip.webUrl ? ` · <a href="${escapeHtml(goal.clip.webUrl)}" target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>` : ""}</p>
+      </div>`
+    : `<div class="goal-canvas-wrap">
+        <canvas id="goal-replay-canvas" width="640" height="380" aria-label="Animated 2D goal replay"></canvas>
+        <p class="goal-player-note">Simulated 2D replay using real shot &amp; net coordinates from official match tracking.${!hasMp4 ? " Official TV footage isn’t included for this league feed." : ""}</p>
+      </div>`;
+
+  elements.goalVideoBody.innerHTML = `
+    <p class="player-detail-kicker">⚽ GOAL · ${escapeHtml(goal.clock)} · ${escapeHtml(goal.teamName)}</p>
+    <h2 id="goal-video-title">${escapeHtml(goal.scorer)}${goal.isOwnGoal ? " (OG)" : gFlagText(goal)}</h2>
+    ${goal.assister ? `<p class="goal-dialog-sub">Assisted by <strong>${escapeHtml(goal.assister)}</strong> · ${escapeHtml(goal.leagueName)}</p>` : `<p class="goal-dialog-sub">${escapeHtml(goal.leagueName)} · ${escapeHtml(goal.matchLabel)}</p>`}
+    ${tabsHtml}
+    ${playerHtml}
+    ${goal.text ? `<p class="goal-dialog-desc">${escapeHtml(goal.text)}</p>` : ""}
+    <div class="goal-dialog-actions">
+      ${activeMode === "replay" ? `<button class="info-btn" type="button" data-replay-goal-canvas>↻ Replay Goal</button>` : ""}
+      <a class="info-btn info-btn--ghost" href="${ytUrl}" target="_blank" rel="noopener noreferrer">▶ Watch Official Highlights on YouTube ↗</a>
+    </div>
+  `;
+
+  if (activeMode === "replay") {
+    startGoalCanvasReplay(goal);
+  }
+}
+
+function gFlagText(goal) {
+  return goal.isPenalty ? " (Pen)" : "";
+}
+
+function openGoalVideoDialog(goal, preferredMode = "video") {
+  if (!goal || !elements.goalVideoDialog || !elements.goalVideoBody) return;
+  stopGoalVideoPlayback();
+  state.activeGoalReplay = goal;
+  renderGoalVideoDialogContent(goal, preferredMode);
+  if (!elements.goalVideoDialog.open) elements.goalVideoDialog.showModal();
+}
+
+if (elements.goalVideoClose) {
+  elements.goalVideoClose.addEventListener("click", () => {
+    stopGoalVideoPlayback();
+    elements.goalVideoDialog.close();
+  });
+}
+if (elements.goalVideoDialog) {
+  elements.goalVideoDialog.addEventListener("click", (event) => {
+    if (event.target === elements.goalVideoDialog) {
+      stopGoalVideoPlayback();
+      elements.goalVideoDialog.close();
+    }
+  });
+  elements.goalVideoDialog.addEventListener("close", stopGoalVideoPlayback);
+}
+if (elements.goalVideoBody) {
+  elements.goalVideoBody.addEventListener("click", (event) => {
+    const tabBtn = event.target.closest("[data-goal-dialog-tab]");
+    if (tabBtn && state.activeGoalReplay) {
+      stopGoalVideoPlayback();
+      renderGoalVideoDialogContent(state.activeGoalReplay, tabBtn.dataset.goalDialogTab);
+      return;
+    }
+    if (event.target.closest("[data-replay-goal-canvas]") && state.activeGoalReplay) {
+      startGoalCanvasReplay(state.activeGoalReplay);
+    }
   });
 }
 if (elements.calendarIcsBtn) {

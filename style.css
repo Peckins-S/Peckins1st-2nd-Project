@@ -5801,3 +5801,262 @@ h1 {
     padding: 12px 12px 2px;
   }
 }
+
+/* =========================================================================
+   ALL-TIME LEAGUE HISTORY & PAST SEASONS ARCHIVE (v18)
+   ========================================================================= */
+.history-league-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.history-titles-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: #0d1116;
+}
+
+.history-strip-label {
+  color: var(--green);
+  font: 600 10px "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-right: 4px;
+}
+
+.history-title-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  color: #dbe4ee;
+}
+
+.history-title-chip span {
+  color: var(--green);
+  font: 700 11.5px "JetBrains Mono", monospace;
+}
+
+.history-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-decade-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.history-search-box {
+  width: 230px;
+}
+
+.history-archive-table {
+  text-align: left;
+}
+
+.history-archive-table th,
+.history-archive-table td {
+  padding: 10px 14px;
+  text-align: left;
+}
+
+.history-archive-table th:first-child,
+.history-archive-table td:first-child {
+  width: 112px;
+}
+
+.history-season-row {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.history-season-row:hover {
+  background: rgba(52, 211, 153, 0.06);
+}
+
+.history-season-col {
+  font: 600 12.5px "JetBrains Mono", monospace;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.history-champ-cell {
+  color: #ecfdf5;
+}
+
+.history-pts-muted {
+  color: var(--muted);
+  font: 500 11px "JetBrains Mono", monospace;
+}
+
+.history-inspect-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #0d1116;
+  color: var(--green);
+  font: 600 11px "JetBrains Mono", monospace;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.history-inspect-btn:hover {
+  background: var(--green-soft);
+  border-color: rgba(52, 211, 153, 0.5);
+}
+
+/* Season Deep-Dive */
+.season-detail-shell {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px 24px;
+  background: #0e1217;
+}
+
+.season-detail-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 20px 0;
+}
+
+.season-detail-shell .season-detail-nav {
+  padding: 0;
+}
+
+.season-step-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.season-hero-card {
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(16, 28, 24, 0.9), var(--surface));
+}
+
+.season-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.season-hero-top h3 {
+  margin: 4px 0 0;
+  font: 700 22px "Space Grotesk", sans-serif;
+  letter-spacing: -0.025em;
+  color: var(--text);
+}
+
+.season-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.season-story-body {
+  display: grid;
+  gap: 10px;
+}
+
+.season-story-body p {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.season-leaders-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.season-unit {
+  font: 500 10px "JetBrains Mono", monospace;
+  color: var(--muted);
+}
+
+.season-table-panel .standings-table td {
+  text-align: center;
+}
+
+.season-table-panel .standings-table td:nth-child(2),
+.season-table-panel .standings-table th:nth-child(2) {
+  text-align: left;
+}
+
+.season-row-champ {
+  background: rgba(52, 211, 153, 0.08);
+}
+
+.season-row-relegated {
+  background: rgba(248, 113, 113, 0.06);
+}
+
+.history-champ-tag,
+.history-rel-tag {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  border-radius: 4px;
+  font: 700 10px "JetBrains Mono", monospace;
+}
+
+.history-champ-tag {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+}
+
+.history-rel-tag {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fca5a5;
+}
+
+@media (max-width: 720px) {
+  .history-league-bar,
+  .history-titles-strip,
+  .history-controls-row {
+    padding: 12px 14px;
+  }
+  .history-search-box {
+    width: 100%;
+  }
+  .season-detail-shell {
+    padding: 14px 12px 20px;
+  }
+  .season-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .season-leaders-grid {
+    grid-template-columns: 1fr;
+  }
+}

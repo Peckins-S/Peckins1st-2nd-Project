@@ -13,9 +13,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=17">
-    <script src="supabase-config.js?v=17" defer></script>
-    <script src="app.js?v=17" defer></script>
+    <link rel="stylesheet" href="style.css?v=18">
+    <script src="supabase-config.js?v=18" defer></script>
+    <script src="app.js?v=18" defer></script>
   </head>
   <body>
     <aside class="top-advert" id="top-advert" aria-label="Sponsored advertisement" hidden>
@@ -47,6 +47,7 @@
         <a class="primary-link" href="#lineups" data-page="lineups">Lineups</a>
         <a class="primary-link" href="#standings" data-page="standings">Standings</a>
         <a class="primary-link" href="#stats" data-page="stats">Stats</a>
+        <a class="primary-link" href="#history" data-page="history">History</a>
       </nav>
       <div class="topbar-right"><span class="feed-dot"></span><span class="date-label" id="header-date"></span></div>
     </header>
@@ -161,6 +162,13 @@
             <span id="league-stats-source">Season player stats</span>
           </div>
           <div id="league-stats-content" aria-live="polite"></div>
+        </section>
+        <section class="scoreboard history-view" id="history-view" aria-label="All-time league history and past seasons" hidden>
+          <div class="standings-heading">
+            <h2 id="history-title">All-Time League History</h2>
+            <span id="history-source">Past seasons archive</span>
+          </div>
+          <div id="history-content" aria-live="polite"></div>
         </section>
         <section class="scoreboard match-detail-view" id="match-detail-view" aria-label="Match centre" hidden>
           <div class="detail-toolbar">

@@ -307,6 +307,15 @@ const state = {
   activePlayerValueHistory: null,
   leagueStatsGroup: "all",
   expandedStatCards: new Set(),
+  leagueHistoryCache: new Map(),
+  seasonDetailCache: new Map(),
+  historyLeague: "eng.1",
+  historyDecade: "all",
+  historyQuery: "",
+  activeHistorySeason: null,
+  historyLoading: false,
+  seasonDetailLoading: false,
+  historyRequest: 0,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -357,6 +366,10 @@ const elements = {
   leagueStatsTitle: document.querySelector("#league-stats-title"),
   leagueStatsSource: document.querySelector("#league-stats-source"),
   leagueStatsContent: document.querySelector("#league-stats-content"),
+  historyView: document.querySelector("#history-view"),
+  historyTitle: document.querySelector("#history-title"),
+  historySource: document.querySelector("#history-source"),
+  historyContent: document.querySelector("#history-content"),
   detailView: document.querySelector("#match-detail-view"),
   detailContent: document.querySelector("#match-detail-content"),
   detailUpdated: document.querySelector("#detail-updated"),
@@ -5553,11 +5566,13 @@ function renderPage() {
   const isLineups = state.page === "lineups";
   const isStandings = state.page === "standings";
   const isLeagueStats = state.page === "stats";
-  elements.matchCount.hidden = isDetail || isTeam || isLineups || isStandings || isLeagueStats;
-  elements.matchView.hidden = isLineups || isStandings || isLeagueStats || isDetail || isTeam;
+  const isHistory = state.page === "history";
+  elements.matchCount.hidden = isDetail || isTeam || isLineups || isStandings || isLeagueStats || isHistory;
+  elements.matchView.hidden = isLineups || isStandings || isLeagueStats || isHistory || isDetail || isTeam;
   if (elements.lineupsView) elements.lineupsView.hidden = !isLineups || isDetail || isTeam;
   elements.standingsView.hidden = !isStandings || isDetail || isTeam;
   elements.leagueStatsView.hidden = !isLeagueStats || isDetail || isTeam;
+  if (elements.historyView) elements.historyView.hidden = !isHistory || isDetail || isTeam;
   if (elements.teamDetailView) elements.teamDetailView.hidden = !isTeam || isDetail;
   elements.detailView.hidden = !isDetail;
   document.querySelectorAll(".primary-link").forEach((link) => {
@@ -5569,17 +5584,20 @@ function renderPage() {
   document.querySelector(".section-kicker").textContent = isDetail
     ? "FOOTBALL / MATCH CENTRE"
     : isTeam ? "FOOTBALL / CLUB PROFILE"
-      : isLineups ? "FOOTBALL / TACTICAL LINEUPS & RATINGS" : `FOOTBALL / ${state.page.toUpperCase()}`;
+      : isHistory ? "FOOTBALL / ALL-TIME ARCHIVE"
+        : isLineups ? "FOOTBALL / TACTICAL LINEUPS & RATINGS" : `FOOTBALL / ${state.page.toUpperCase()}`;
   document.querySelector("h1").childNodes[0].textContent = isDetail ? "Match centre "
     : isTeam ? `${state.teamDetail.teamName} `
-      : isLineups ? "Lineups " : state.page === "standings" ? "Standings " : state.page === "stats" ? "Player stats " : state.page === "scores" ? "Scores " : "Matches ";
-  elements.dateStrip.hidden = isStandings || isLeagueStats || isDetail || isTeam;
+      : isHistory ? "History "
+        : isLineups ? "Lineups " : state.page === "standings" ? "Standings " : state.page === "stats" ? "Player stats " : state.page === "scores" ? "Scores " : "Matches ";
+  elements.dateStrip.hidden = isStandings || isLeagueStats || isHistory || isDetail || isTeam;
   const dateRow = elements.dateStrip.closest(".date-picker-row");
-  if (dateRow) dateRow.hidden = isStandings || isLeagueStats || isDetail || isTeam;
+  if (dateRow) dateRow.hidden = isStandings || isLeagueStats || isHistory || isDetail || isTeam;
   elements.refreshButton.hidden = isDetail || isTeam;
   elements.refreshButton.disabled = state.loading;
   if (isDetail) renderMatchDetails();
   else if (isTeam) renderTeamDetail();
+  else if (isHistory) renderLeagueHistory();
   else if (isLineups) renderLineupsPage();
   else if (isStandings) renderStandings();
   else if (isLeagueStats) renderLeagueStats();
@@ -5609,8 +5627,358 @@ async function loadData() {
   }
 }
 
+const HISTORY_LEAGUE_OPTIONS = [
+  { id: "eng.1", label: "Premier League" },
+  { id: "esp.1", label: "La Liga" },
+  { id: "ger.1", label: "Bundesliga" },
+  { id: "ita.1", label: "Serie A" },
+  { id: "fra.1", label: "Ligue 1" },
+  { id: "uefa.champions", label: "Champions League" },
+  { id: "usa.1", label: "MLS" },
+  { id: "ned.1", label: "Eredivisie" },
+  { id: "por.1", label: "Primeira Liga" },
+  { id: "fifa.world", label: "World Cup" }
+];
+
+function resolveHistoryLeagueKey(leagueId) {
+  const id = String(leagueId || "").toLowerCase();
+  if (HISTORY_LEAGUE_OPTIONS.some((o) => o.id === id)) return id;
+  return state.historyLeague || "eng.1";
+}
+
+async function loadLeagueHistory(leagueKey, force = false) {
+  const key = resolveHistoryLeagueKey(leagueKey);
+  state.historyLeague = key;
+  if (!force && state.leagueHistoryCache.has(key)) {
+    state.historyLoading = false;
+    renderLeagueHistory();
+    return;
+  }
+  state.historyLoading = true;
+  const reqId = ++state.historyRequest;
+  renderLeagueHistory();
+  try {
+    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(key)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (reqId !== state.historyRequest) return;
+    state.leagueHistoryCache.set(key, data);
+  } catch (err) {
+    if (reqId !== state.historyRequest) return;
+    state.leagueHistoryCache.set(key, { ok: false, error: err.message || "Could not load league history." });
+  } finally {
+    if (reqId === state.historyRequest) {
+      state.historyLoading = false;
+      renderLeagueHistory();
+    }
+  }
+}
+
+async function loadSeasonDetail(leagueKey, seasonRow) {
+  if (!seasonRow || !seasonRow.wikiPage) return;
+  const cacheKey = `${leagueKey}:${seasonRow.wikiPage}`;
+  state.activeHistorySeason = { league: leagueKey, season: seasonRow.season, wikiPage: seasonRow.wikiPage, row: seasonRow };
+  if (state.seasonDetailCache.has(cacheKey)) {
+    state.seasonDetailLoading = false;
+    renderLeagueHistory();
+    return;
+  }
+  state.seasonDetailLoading = true;
+  const reqId = ++state.historyRequest;
+  renderLeagueHistory();
+  try {
+    const params = new URLSearchParams({
+      league: leagueKey,
+      wikiPage: seasonRow.wikiPage,
+      season: seasonRow.season || ""
+    });
+    const resp = await fetch(`/api/league-history?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (reqId !== state.historyRequest) return;
+    state.seasonDetailCache.set(cacheKey, data);
+  } catch (err) {
+    if (reqId !== state.historyRequest) return;
+    state.seasonDetailCache.set(cacheKey, { ok: false, error: err.message || "Season details unavailable." });
+  } finally {
+    if (reqId === state.historyRequest) {
+      state.seasonDetailLoading = false;
+      renderLeagueHistory();
+    }
+  }
+}
+
+function getFilteredHistorySeasons(archive) {
+  const seasons = (archive && Array.isArray(archive.seasons)) ? archive.seasons : [];
+  const decade = state.historyDecade || "all";
+  const q = (state.historyQuery || "").trim().toLowerCase();
+  return seasons.filter((s) => {
+    if (decade !== "all") {
+      if (decade === "pre1980" && s.year >= 1980) return false;
+      if (decade === "1980s" && (s.year < 1980 || s.year >= 1990)) return false;
+      if (decade === "1990s" && (s.year < 1990 || s.year >= 2000)) return false;
+      if (decade === "2000s" && (s.year < 2000 || s.year >= 2010)) return false;
+      if (decade === "2010s" && (s.year < 2010 || s.year >= 2020)) return false;
+      if (decade === "2020s" && s.year < 2020) return false;
+    }
+    if (q) {
+      const hay = `${s.season} ${s.champion} ${s.runnerUp} ${s.topScorer} ${s.topAssister}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderHistorySeasonDetail(archive, active) {
+  const cacheKey = `${active.league}:${active.wikiPage}`;
+  const detail = state.seasonDetailCache.get(cacheKey);
+  const allSeasons = (archive && Array.isArray(archive.seasons)) ? archive.seasons : [];
+  const curIdx = allSeasons.findIndex((s) => s.wikiPage === active.wikiPage && s.season === active.season);
+  const prevRow = curIdx >= 0 && curIdx + 1 < allSeasons.length ? allSeasons[curIdx + 1] : null;
+  const nextRow = curIdx > 0 ? allSeasons[curIdx - 1] : null;
+  const row = active.row || {};
+
+  const navHtml = `
+    <div class="season-detail-nav">
+      <button class="back-button" type="button" data-history-back>← All seasons</button>
+      <div class="season-step-btns">
+        ${prevRow && prevRow.wikiPage ? `<button class="tool-btn" type="button" data-history-step="${escapeHtml(prevRow.wikiPage)}">← ${escapeHtml(prevRow.season)}</button>` : ""}
+        ${nextRow && nextRow.wikiPage ? `<button class="tool-btn" type="button" data-history-step="${escapeHtml(nextRow.wikiPage)}">${escapeHtml(nextRow.season)} →</button>` : ""}
+      </div>
+    </div>
+  `;
+
+  if (state.seasonDetailLoading && !detail) {
+    return `${navHtml}<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading ${escapeHtml(active.season)} season story, table, goals &amp; assists…</span></div>`;
+  }
+
+  if (!detail || detail.ok === false) {
+    return `${navHtml}<div class="empty-state"><strong>Season details unavailable</strong>${escapeHtml((detail && detail.error) || "Could not load this season archive.")}</div>`;
+  }
+
+  const championName = (detail.standings && detail.standings[0] && detail.standings[0].team) || row.champion || "—";
+  const runnerUpName = (detail.standings && detail.standings[1] && detail.standings[1].team) || row.runnerUp || "—";
+  const topScorerObj = detail.topScorers && detail.topScorers[0];
+  const topAssistObj = detail.topAssists && detail.topAssists[0];
+  const facesToLoad = [];
+
+  const renderHistLeaderCard = (title, items, unit) => {
+    if (!items || !items.length) return "";
+    return `
+      <section class="leader-card season-leader-card">
+        <div class="leader-card-head">
+          <h4>${escapeHtml(title)}</h4>
+          <span class="leader-card-count">${items.length} players</span>
+        </div>
+        <ol>
+          ${items.map((it, idx) => {
+            facesToLoad.push({ name: it.player, team: it.club || "" });
+            return `
+              <li>
+                <span class="leader-rank">${escapeHtml(it.rank || String(idx + 1))}</span>
+                <button class="leader-row-btn" type="button" data-history-player-name="${escapeHtml(it.player)}" data-history-player-team="${escapeHtml(it.club || "")}" data-history-league="${escapeHtml(active.league)}">
+                  ${renderPlayerFaceAvatar({ name: it.player, id: it.player, team: it.club || "", teamColor: "#34d399", sizeClass: "stats-face-wrap--xs" })}
+                  <span class="leader-player">
+                    <strong>${escapeHtml(it.player)}</strong>
+                    <small>${escapeHtml(it.club || "")}</small>
+                  </span>
+                </button>
+                <strong class="leader-value">${escapeHtml(it.value)} <span class="season-unit">${escapeHtml(unit)}</span></strong>
+              </li>
+            `;
+          }).join("")}
+        </ol>
+      </section>
+    `;
+  };
+
+  const leadersHtml = [
+    renderHistLeaderCard("Top Goalscorers", detail.topScorers, "G"),
+    renderHistLeaderCard("Top Assisters", detail.topAssists, "A"),
+    renderHistLeaderCard("Clean Sheets", detail.cleanSheets, "CS")
+  ].filter(Boolean).join("");
+
+  if (facesToLoad.length) {
+    window.setTimeout(() => requestRealPlayerFaces(facesToLoad.slice(0, 20)), 0);
+  }
+
+  return `
+    <div class="season-detail-shell">
+      ${navHtml}
+      <div class="season-hero-card">
+        <div class="season-hero-top">
+          <div>
+            <p class="section-kicker">${escapeHtml((archive && archive.shortName) || active.league)} · SEASON ARCHIVE</p>
+            <h3>${escapeHtml(detail.title || active.season)}</h3>
+          </div>
+          ${detail.wikiUrl ? `<a class="tool-btn" href="${escapeHtml(detail.wikiUrl)}" target="_blank" rel="noopener noreferrer">Full Source ↗</a>` : ""}
+        </div>
+        <div class="season-kpi-grid">
+          <div class="player-val-kpi is-peak"><span>Champion</span><strong>${escapeHtml(championName)}</strong><small>${row.championPts ? `${escapeHtml(row.championPts)} pts` : ""}</small></div>
+          <div class="player-val-kpi"><span>Runner-Up</span><strong>${escapeHtml(runnerUpName)}</strong><small>${escapeHtml(row.score || "")}</small></div>
+          <div class="player-val-kpi"><span>Top Scorer</span><strong>${escapeHtml(topScorerObj ? `${topScorerObj.player} (${topScorerObj.value})` : (row.topScorer ? `${row.topScorer}${row.topScorerGoals ? ` (${row.topScorerGoals})` : ""}` : "—"))}</strong><small>${escapeHtml((topScorerObj && topScorerObj.club) || "Goals")}</small></div>
+          <div class="player-val-kpi"><span>Top Assister</span><strong>${escapeHtml(topAssistObj ? `${topAssistObj.player} (${topAssistObj.value})` : (row.topAssister ? `${row.topAssister}${row.topAssists ? ` (${row.topAssists})` : ""}` : "Not tracked"))}</strong><small>${escapeHtml((topAssistObj && topAssistObj.club) || "Assists")}</small></div>
+        </div>
+      </div>
+
+      ${detail.summaryParagraphs && detail.summaryParagraphs.length ? `
+        <section class="team-panel season-story-card">
+          <div class="team-panel-head"><h3>What Happened This Season</h3></div>
+          <div class="season-story-body">
+            ${detail.summaryParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("")}
+          </div>
+        </section>
+      ` : ""}
+
+      ${leadersHtml ? `
+        <div class="season-leaders-grid">${leadersHtml}</div>
+      ` : ""}
+
+      ${detail.standings && detail.standings.length ? `
+        <section class="team-panel season-table-panel">
+          <div class="team-panel-head">
+            <h3>Final League Table · ${escapeHtml(active.season)}</h3>
+            <span class="team-panel-note">${detail.standings.length} teams</span>
+          </div>
+          <div class="table-scroll">
+            <table class="standings-table">
+              <thead>
+                <tr><th>Pos</th><th>Club</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th></tr>
+              </thead>
+              <tbody>
+                ${detail.standings.map((r) => `
+                  <tr class="${r.isChamp ? "season-row-champ" : r.isRelegated ? "season-row-relegated" : ""}">
+                    <td class="table-rank">${escapeHtml(String(r.pos))}</td>
+                    <td><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</td>
+                    <td>${escapeHtml(r.played)}</td>
+                    <td>${escapeHtml(r.won)}</td>
+                    <td>${escapeHtml(r.drawn)}</td>
+                    <td>${escapeHtml(r.lost)}</td>
+                    <td>${escapeHtml(r.gf)}</td>
+                    <td>${escapeHtml(r.ga)}</td>
+                    <td>${escapeHtml(r.gd)}</td>
+                    <td class="table-points">${escapeHtml(r.points)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderLeagueHistory() {
+  if (!elements.historyContent) return;
+  const leagueKey = state.historyLeague || "eng.1";
+  const archive = state.leagueHistoryCache.get(leagueKey);
+  const opt = HISTORY_LEAGUE_OPTIONS.find((o) => o.id === leagueKey) || HISTORY_LEAGUE_OPTIONS[0];
+
+  if (elements.historyTitle) {
+    elements.historyTitle.textContent = archive && archive.name ? `${archive.name} History` : `${opt.label} All-Time History`;
+  }
+  if (elements.historySource) {
+    elements.historySource.textContent = archive && archive.founded
+      ? `Since ${archive.founded} · ${archive.seasonCount || 0} seasons`
+      : "Past seasons archive";
+  }
+
+  const leagueBarHtml = `
+    <div class="history-league-bar" role="tablist" aria-label="Choose league history">
+      ${HISTORY_LEAGUE_OPTIONS.map((o) => `
+        <button class="tool-btn${o.id === leagueKey ? " active" : ""}" type="button" role="tab" aria-selected="${o.id === leagueKey}" data-history-league="${o.id}">${escapeHtml(o.label)}</button>
+      `).join("")}
+    </div>
+  `;
+
+  if (state.historyLoading && !archive) {
+    elements.historyContent.innerHTML = `${leagueBarHtml}<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading every past season of ${escapeHtml(opt.label)}…</span></div>`;
+    return;
+  }
+
+  if (!archive || archive.ok === false || !Array.isArray(archive.seasons)) {
+    elements.historyContent.innerHTML = `${leagueBarHtml}<div class="empty-state"><strong>Archive unavailable</strong>${escapeHtml((archive && archive.error) || "Could not load past seasons right now.")}</div>`;
+    return;
+  }
+
+  if (state.activeHistorySeason && state.activeHistorySeason.league === leagueKey) {
+    elements.historyContent.innerHTML = leagueBarHtml + renderHistorySeasonDetail(archive, state.activeHistorySeason);
+    return;
+  }
+
+  const filtered = getFilteredHistorySeasons(archive);
+  const titlesHtml = archive.allTimeTitles && archive.allTimeTitles.length
+    ? `<div class="history-titles-strip">
+        <span class="history-strip-label">All-Time Titles</span>
+        ${archive.allTimeTitles.slice(0, 8).map((t) => `<span class="history-title-chip"><strong>${escapeHtml(t.club)}</strong> <span>${t.titles}</span></span>`).join("")}
+      </div>`
+    : "";
+
+  const decades = [
+    ["all", "All"],
+    ["2020s", "2020s"],
+    ["2010s", "2010s"],
+    ["2000s", "2000s"],
+    ["1990s", "1990s"],
+    ["1980s", "1980s"],
+    ["pre1980", "Pre-1980"]
+  ];
+
+  const controlsHtml = `
+    <div class="history-controls-row">
+      <div class="history-decade-pills">
+        ${decades.map(([id, label]) => `<button class="tool-btn${state.historyDecade === id ? " active" : ""}" type="button" data-history-decade="${id}">${label}</button>`).join("")}
+      </div>
+      <label class="search-box history-search-box">
+        <span class="sr-only">Filter seasons</span>
+        <span aria-hidden="true">⌕</span>
+        <input type="search" data-history-search value="${escapeHtml(state.historyQuery)}" placeholder="Search year, club, scorer…" autocomplete="off">
+      </label>
+    </div>
+  `;
+
+  const showScorers = Boolean(archive.hasScorers);
+  const showAssists = Boolean(archive.hasAssists);
+
+  const tableHtml = filtered.length
+    ? `<div class="table-scroll">
+        <table class="standings-table history-archive-table">
+          <thead>
+            <tr>
+              <th>Season</th>
+              <th>Champion</th>
+              <th>Runner-Up</th>
+              ${showScorers ? "<th>Top Scorer (Goals)</th>" : ""}
+              ${showAssists ? "<th>Top Assister (Assists)</th>" : ""}
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.map((s) => {
+              const scorerTxt = s.topScorer ? `${s.topScorer}${s.topScorerGoals ? ` (${s.topScorerGoals})` : ""}` : "—";
+              const assistTxt = s.topAssister ? `${s.topAssister}${s.topAssists ? ` (${s.topAssists})` : ""}` : "—";
+              return `
+                <tr class="history-season-row"${s.wikiPage ? ` data-open-season-wiki="${escapeHtml(s.wikiPage)}" data-open-season-label="${escapeHtml(s.season)}"` : ""}>
+                  <td class="history-season-col"><strong>${escapeHtml(s.season)}</strong></td>
+                  <td class="history-champ-cell"><strong>${escapeHtml(s.champion)}</strong>${s.championPts ? ` <span class="history-pts-muted">${escapeHtml(s.championPts)} pts</span>` : ""}</td>
+                  <td>${escapeHtml(s.runnerUp || "—")}${s.score ? ` <span class="history-pts-muted">(${escapeHtml(s.score)})</span>` : ""}</td>
+                  ${showScorers ? `<td>${escapeHtml(scorerTxt)}</td>` : ""}
+                  ${showAssists ? `<td>${escapeHtml(assistTxt)}</td>` : ""}
+                  <td>${s.wikiPage ? `<button class="history-inspect-btn" type="button" data-open-season-wiki="${escapeHtml(s.wikiPage)}" data-open-season-label="${escapeHtml(s.season)}">Open →</button>` : "—"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`
+    : `<div class="empty-state"><strong>No matching seasons</strong>Try clearing your decade filter or search term.</div>`;
+
+  elements.historyContent.innerHTML = leagueBarHtml + titlesHtml + controlsHtml + tableHtml;
+}
+
 function selectPage(page) {
-  if (!["scores", "fixtures", "lineups", "standings", "stats"].includes(page)) return;
+  if (!["scores", "fixtures", "lineups", "standings", "stats", "history"].includes(page)) return;
   state.page = page;
   if (page === "scores") state.filter = "live";
   if (page === "fixtures") state.filter = "upcoming";
@@ -5622,6 +5990,7 @@ function selectPage(page) {
   renderPage();
   if (page === "stats") loadLeagueStats();
   if (page === "standings") loadStandings();
+  if (page === "history") loadLeagueHistory(resolveHistoryLeagueKey(state.selectedLeague));
   if ((page === "fixtures" || page === "scores" || page === "lineups") && !state.matchesLoaded) loadData();
 }
 
@@ -5668,7 +6037,75 @@ document.querySelector("#competitions").addEventListener("click", (event) => {
   renderPage();
   if (state.page === "stats") loadLeagueStats();
   if (state.page === "standings") loadStandings();
+  if (state.page === "history" && HISTORY_LEAGUE_OPTIONS.some((o) => o.id === state.selectedLeague)) {
+    state.activeHistorySeason = null;
+    loadLeagueHistory(state.selectedLeague);
+  }
 });
+
+if (elements.historyContent) {
+  elements.historyContent.addEventListener("click", (event) => {
+    const leagueBtn = event.target.closest("[data-history-league]");
+    if (leagueBtn) {
+      state.activeHistorySeason = null;
+      state.historyDecade = "all";
+      state.historyQuery = "";
+      loadLeagueHistory(leagueBtn.dataset.historyLeague);
+      return;
+    }
+    const decadeBtn = event.target.closest("[data-history-decade]");
+    if (decadeBtn) {
+      state.historyDecade = decadeBtn.dataset.historyDecade || "all";
+      renderLeagueHistory();
+      return;
+    }
+    if (event.target.closest("[data-history-back]")) {
+      state.activeHistorySeason = null;
+      renderLeagueHistory();
+      return;
+    }
+    const stepBtn = event.target.closest("[data-history-step]");
+    if (stepBtn) {
+      const archive = state.leagueHistoryCache.get(state.historyLeague);
+      const target = archive && (archive.seasons || []).find((s) => s.wikiPage === stepBtn.dataset.historyStep);
+      if (target) loadSeasonDetail(state.historyLeague, target);
+      return;
+    }
+    const playerBtn = event.target.closest("[data-history-player-name]");
+    if (playerBtn) {
+      openStatsPlayerDialog({
+        name: playerBtn.dataset.historyPlayerName || "Player",
+        athleteId: "",
+        team: playerBtn.dataset.historyPlayerTeam || "",
+        teamId: "",
+        leagueId: playerBtn.dataset.historyLeague || state.historyLeague || "eng.1",
+        headshot: ""
+      });
+      return;
+    }
+    const seasonEl = event.target.closest("[data-open-season-wiki]");
+    if (seasonEl) {
+      const archive = state.leagueHistoryCache.get(state.historyLeague);
+      const wiki = seasonEl.dataset.openSeasonWiki;
+      const lbl = seasonEl.dataset.openSeasonLabel || "";
+      const row = (archive && (archive.seasons || []).find((s) => s.wikiPage === wiki && s.season === lbl)) || { wikiPage: wiki, season: lbl };
+      loadSeasonDetail(state.historyLeague, row);
+    }
+  });
+
+  elements.historyContent.addEventListener("input", (event) => {
+    const searchEl = event.target.closest("[data-history-search]");
+    if (!searchEl) return;
+    state.historyQuery = searchEl.value;
+    const pos = searchEl.selectionStart;
+    renderLeagueHistory();
+    const next = elements.historyContent.querySelector("[data-history-search]");
+    if (next) {
+      next.focus();
+      try { next.setSelectionRange(pos, pos); } catch {}
+    }
+  });
+}
 
 elements.dateStrip.addEventListener("click", (event) => {
   const button = event.target.closest("[data-date]");
@@ -8134,6 +8571,7 @@ elements.favoritesToggle.addEventListener("click", () => {
 });
 elements.refreshButton.addEventListener("click", () => {
   if (state.page === "stats") loadLeagueStats(true);
+  else if (state.page === "history") loadLeagueHistory(state.historyLeague, true);
   else if (state.page === "standings") loadStandings(true);
   else if (state.page === "lineups") {
     loadData().then(() => {
@@ -8161,7 +8599,7 @@ if (initialPage.startsWith("team/")) {
   } else {
     selectPage("standings");
   }
-} else if (["scores", "fixtures", "lineups", "standings", "stats"].includes(initialPage)) selectPage(initialPage);
+} else if (["scores", "fixtures", "lineups", "standings", "stats", "history"].includes(initialPage)) selectPage(initialPage);
 else selectPage("fixtures");
 
 loadPublicSiteSettings().catch((error) => {

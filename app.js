@@ -316,6 +316,9 @@ const state = {
   historyLoading: false,
   seasonDetailLoading: false,
   historyRequest: 0,
+  standingsSeason: "current",
+  standingsSeasonLoading: false,
+  standingsSeasonRequest: 0,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -362,6 +365,10 @@ const elements = {
   standingsTitle: document.querySelector("#standings-title"),
   standingsSource: document.querySelector("#standings-source"),
   standingsContent: document.querySelector("#standings-content"),
+  standingsSeasonControls: document.querySelector("#standings-season-controls"),
+  standingsSeasonSelect: document.querySelector("#standings-season-select"),
+  standingsSeasonPrev: document.querySelector("#standings-season-prev"),
+  standingsSeasonNext: document.querySelector("#standings-season-next"),
   leagueStatsView: document.querySelector("#league-stats-view"),
   leagueStatsTitle: document.querySelector("#league-stats-title"),
   leagueStatsSource: document.querySelector("#league-stats-source"),
@@ -3165,13 +3172,263 @@ function downloadIcs(match) {
   URL.revokeObjectURL(url);
 }
 
+function getStandingsHistoryKey(league) {
+  if (!league) return "";
+  const candidates = [String(league.apiSlug || "").toLowerCase(), String(league.id || "").toLowerCase()];
+  for (const c of candidates) {
+    if (HISTORY_LEAGUE_OPTIONS.some((o) => o.id === c)) return c;
+  }
+  return "";
+}
+
+const standingsArchivePending = new Set();
+
+async function ensureStandingsHistoryArchive(historyKey) {
+  if (!historyKey || state.leagueHistoryCache.has(historyKey) || standingsArchivePending.has(historyKey)) return;
+  standingsArchivePending.add(historyKey);
+  try {
+    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(historyKey)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && data.ok && Array.isArray(data.seasons)) {
+      state.leagueHistoryCache.set(historyKey, data);
+      if (state.page === "standings") {
+        syncStandingsSeasonControls(historyKey);
+      }
+    }
+  } catch {
+    // Silent: current standings still work even if archive preload fails
+  } finally {
+    standingsArchivePending.delete(historyKey);
+  }
+}
+
+function syncStandingsSeasonControls(historyKey) {
+  const wrap = elements.standingsSeasonControls;
+  const select = elements.standingsSeasonSelect;
+  const prevBtn = elements.standingsSeasonPrev;
+  const nextBtn = elements.standingsSeasonNext;
+  if (!wrap || !select) return;
+
+  if (!historyKey) {
+    wrap.hidden = true;
+    return;
+  }
+
+  const archive = state.leagueHistoryCache.get(historyKey);
+  const seasons = (archive && Array.isArray(archive.seasons)) ? archive.seasons : [];
+  if (!seasons.length) {
+    wrap.hidden = true;
+    ensureStandingsHistoryArchive(historyKey);
+    return;
+  }
+
+  wrap.hidden = false;
+  const activeVal = (state.standingsSeason !== "current" && state.standingsSeason.league === historyKey)
+    ? state.standingsSeason.wikiPage
+    : "current";
+
+  const optionsSig = `${historyKey}:${seasons.length}`;
+  if (select.dataset.sig !== optionsSig) {
+    select.innerHTML = [
+      `<option value="current">2026–27 (Current)</option>`,
+      ...seasons.map((s) => {
+        const label = s.champion ? `${s.season} — ${s.champion}` : s.season;
+        return `<option value="${escapeHtml(s.wikiPage || s.season)}"${s.wikiPage ? "" : " disabled"}>${escapeHtml(label)}</option>`;
+      })
+    ].join("");
+    select.dataset.sig = optionsSig;
+  }
+  select.value = activeVal;
+
+  const idx = select.selectedIndex;
+  if (prevBtn) prevBtn.disabled = idx < 0 || idx >= select.options.length - 1;
+  if (nextBtn) nextBtn.disabled = idx <= 0;
+}
+
+async function selectStandingsSeason(historyKey, wikiPage) {
+  if (!historyKey) return;
+  if (!wikiPage || wikiPage === "current") {
+    state.standingsSeason = "current";
+    state.standingsSeasonLoading = false;
+    renderStandings();
+    return;
+  }
+
+  const archive = state.leagueHistoryCache.get(historyKey);
+  const row = (archive && Array.isArray(archive.seasons))
+    ? archive.seasons.find((s) => s.wikiPage === wikiPage)
+    : null;
+  if (!row) return;
+
+  state.standingsSeason = { league: historyKey, season: row.season, wikiPage: row.wikiPage, row };
+  const cacheKey = `${historyKey}:${row.wikiPage}`;
+  if (state.seasonDetailCache.has(cacheKey)) {
+    state.standingsSeasonLoading = false;
+    renderStandings();
+    return;
+  }
+
+  state.standingsSeasonLoading = true;
+  const reqId = ++state.standingsSeasonRequest;
+  renderStandings();
+  try {
+    const params = new URLSearchParams({
+      league: historyKey,
+      wikiPage: row.wikiPage,
+      season: row.season || ""
+    });
+    const resp = await fetch(`/api/league-history?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (reqId !== state.standingsSeasonRequest) return;
+    state.seasonDetailCache.set(cacheKey, data);
+  } catch (err) {
+    if (reqId !== state.standingsSeasonRequest) return;
+    state.seasonDetailCache.set(cacheKey, { ok: false, error: err.message || "Historical standings unavailable." });
+  } finally {
+    if (reqId === state.standingsSeasonRequest) {
+      state.standingsSeasonLoading = false;
+      renderStandings();
+    }
+  }
+}
+
 function renderStandings() {
   const selected = selectedCompetitions();
+  const singleLeague = state.selectedLeague !== "all" && selected.length === 1 ? selected[0] : null;
+  const historyKey = singleLeague ? getStandingsHistoryKey(singleLeague) : "";
+
+  syncStandingsSeasonControls(historyKey);
+
+  // Render past season table, goals, assists & story right inside Standings when a past year is selected
+  if (singleLeague && historyKey && state.standingsSeason !== "current" && state.standingsSeason.league === historyKey) {
+    const active = state.standingsSeason;
+    const row = active.row || {};
+    const cacheKey = `${historyKey}:${active.wikiPage}`;
+    const detail = state.seasonDetailCache.get(cacheKey);
+    elements.standingsTitle.textContent = `${singleLeague.name} · ${active.season}`;
+    elements.standingsSource.textContent = "Past season archive";
+
+    const backBanner = `
+      <div class="standings-past-banner">
+        <span>Viewing <strong>${escapeHtml(active.season)}</strong> final standings${row.champion ? ` · Champion: <strong>${escapeHtml(row.champion)}</strong>` : ""}</span>
+        <button class="tool-btn active" type="button" data-standings-current>Back to 2026–27 Current</button>
+      </div>
+    `;
+
+    if (state.standingsSeasonLoading && !detail) {
+      elements.standingsContent.innerHTML = `${backBanner}<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading ${escapeHtml(active.season)} table, goals &amp; assists…</span></div>`;
+      return;
+    }
+
+    if (!detail || detail.ok === false) {
+      elements.standingsContent.innerHTML = `${backBanner}<div class="empty-state"><strong>Season table unavailable</strong>${escapeHtml((detail && detail.error) || "Could not load this past season.")}</div>`;
+      return;
+    }
+
+    const championName = (detail.standings && detail.standings[0] && detail.standings[0].team) || row.champion || "—";
+    const runnerUpName = (detail.standings && detail.standings[1] && detail.standings[1].team) || row.runnerUp || "—";
+    const topScorerObj = detail.topScorers && detail.topScorers[0];
+    const topAssistObj = detail.topAssists && detail.topAssists[0];
+    const facesToLoad = [];
+
+    const renderStandingsLeaderCard = (title, items, unit) => {
+      if (!items || !items.length) return "";
+      return `
+        <section class="leader-card season-leader-card">
+          <div class="leader-card-head">
+            <h4>${escapeHtml(title)}</h4>
+            <span class="leader-card-count">${items.length} players</span>
+          </div>
+          <ol>
+            ${items.map((it, idx) => {
+              facesToLoad.push({ name: it.player, team: it.club || "" });
+              return `
+                <li>
+                  <span class="leader-rank">${escapeHtml(it.rank || String(idx + 1))}</span>
+                  <button class="leader-row-btn" type="button" data-history-player-name="${escapeHtml(it.player)}" data-history-player-team="${escapeHtml(it.club || "")}" data-history-league="${escapeHtml(historyKey)}">
+                    ${renderPlayerFaceAvatar({ name: it.player, id: it.player, team: it.club || "", teamColor: "#34d399", sizeClass: "stats-face-wrap--xs" })}
+                    <span class="leader-player">
+                      <strong>${escapeHtml(it.player)}</strong>
+                      <small>${escapeHtml(it.club || "")}</small>
+                    </span>
+                  </button>
+                  <strong class="leader-value">${escapeHtml(it.value)} <span class="season-unit">${escapeHtml(unit)}</span></strong>
+                </li>
+              `;
+            }).join("")}
+          </ol>
+        </section>
+      `;
+    };
+
+    const tableHtml = detail.standings && detail.standings.length
+      ? `<section class="table-league">
+          <h3><span class="league-symbol">${singleLeague.mark}</span>${escapeHtml(singleLeague.name)} · ${escapeHtml(active.season)}<span>${detail.standings.length} teams</span></h3>
+          <div class="table-scroll"><table class="standings-table">
+            <thead><tr><th>Pos</th><th>Team</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th></tr></thead>
+            <tbody>${detail.standings.map((r) => `
+              <tr class="${r.isChamp ? "season-row-champ" : r.isRelegated ? "season-row-relegated" : ""}">
+                <td class="table-rank">${escapeHtml(String(r.pos))}</td>
+                <td><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</td>
+                <td>${escapeHtml(r.played)}</td>
+                <td>${escapeHtml(r.won)}</td>
+                <td>${escapeHtml(r.drawn)}</td>
+                <td>${escapeHtml(r.lost)}</td>
+                <td>${escapeHtml(r.gf)}</td>
+                <td>${escapeHtml(r.ga)}</td>
+                <td>${escapeHtml(r.gd)}</td>
+                <td class="table-points">${escapeHtml(r.points)}</td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        </section>`
+      : "";
+
+    const leadersHtml = [
+      renderStandingsLeaderCard("Top Goalscorers", detail.topScorers, "G"),
+      renderStandingsLeaderCard("Top Assisters", detail.topAssists, "A"),
+      renderStandingsLeaderCard("Clean Sheets", detail.cleanSheets, "CS")
+    ].filter(Boolean).join("");
+
+    if (facesToLoad.length) {
+      window.setTimeout(() => requestRealPlayerFaces(facesToLoad.slice(0, 20)), 0);
+    }
+
+    elements.standingsContent.innerHTML = `
+      ${backBanner}
+      <div class="standings-past-body">
+        <div class="season-kpi-grid">
+          <div class="player-val-kpi is-peak"><span>Champion</span><strong>${escapeHtml(championName)}</strong><small>${row.championPts ? `${escapeHtml(row.championPts)} pts` : ""}</small></div>
+          <div class="player-val-kpi"><span>Runner-Up</span><strong>${escapeHtml(runnerUpName)}</strong><small>${escapeHtml(row.score || "")}</small></div>
+          <div class="player-val-kpi"><span>Top Scorer</span><strong>${escapeHtml(topScorerObj ? `${topScorerObj.player} (${topScorerObj.value})` : (row.topScorer ? `${row.topScorer}${row.topScorerGoals ? ` (${row.topScorerGoals})` : ""}` : "—"))}</strong><small>${escapeHtml((topScorerObj && topScorerObj.club) || "Goals")}</small></div>
+          <div class="player-val-kpi"><span>Top Assister</span><strong>${escapeHtml(topAssistObj ? `${topAssistObj.player} (${topAssistObj.value})` : (row.topAssister ? `${row.topAssister}${row.topAssists ? ` (${row.topAssists})` : ""}` : "Not tracked"))}</strong><small>${escapeHtml((topAssistObj && topAssistObj.club) || "Assists")}</small></div>
+        </div>
+      </div>
+      ${tableHtml}
+      <div class="standings-past-body">
+        ${leadersHtml ? `<div class="season-leaders-grid">${leadersHtml}</div>` : ""}
+        ${detail.summaryParagraphs && detail.summaryParagraphs.length ? `
+          <section class="team-panel season-story-card">
+            <div class="team-panel-head"><h3>What Happened in ${escapeHtml(active.season)}</h3></div>
+            <div class="season-story-body">
+              ${detail.summaryParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("")}
+            </div>
+          </section>
+        ` : ""}
+      </div>
+    `;
+    return;
+  }
+
   const available = selected.filter((league) => state.standings.has(league.id));
   elements.standingsTitle.textContent = state.selectedLeague === "all"
     ? "League standings" : selected.length ? `${selected[0].name} standings` : "League standings";
   if (state.selectedLeague === "all") {
     elements.standingsSource.textContent = "League tables";
+  } else {
+    elements.standingsSource.textContent = "2026–27 Current season";
   }
   if (!available.length) {
     const loading = selected.some((league) => state.standingsErrors.get(league.id) === "Loading standings…");
@@ -6030,6 +6287,7 @@ document.querySelector("#competitions").addEventListener("click", (event) => {
   if (!button) return;
   state.detailMatchId = null;
   state.teamDetail = null;
+  state.standingsSeason = "current";
   state.selectedLeague = button.dataset.league;
   document.querySelectorAll(".league-filter").forEach((filter) => {
     filter.classList.toggle("selected", filter.dataset.league === state.selectedLeague);
@@ -6204,7 +6462,56 @@ function handleOpenTeamClick(event) {
 }
 
 if (elements.standingsContent) {
-  elements.standingsContent.addEventListener("click", handleOpenTeamClick);
+  elements.standingsContent.addEventListener("click", (event) => {
+    if (event.target.closest("[data-standings-current]")) {
+      state.standingsSeason = "current";
+      renderStandings();
+      return;
+    }
+    const playerBtn = event.target.closest("[data-history-player-name]");
+    if (playerBtn) {
+      openStatsPlayerDialog({
+        name: playerBtn.dataset.historyPlayerName || "Player",
+        athleteId: "",
+        team: playerBtn.dataset.historyPlayerTeam || "",
+        teamId: "",
+        leagueId: playerBtn.dataset.historyLeague || "eng.1",
+        headshot: ""
+      });
+      return;
+    }
+    handleOpenTeamClick(event);
+  });
+}
+if (elements.standingsSeasonSelect) {
+  elements.standingsSeasonSelect.addEventListener("change", () => {
+    const selected = selectedCompetitions();
+    const singleLeague = state.selectedLeague !== "all" && selected.length === 1 ? selected[0] : null;
+    const historyKey = singleLeague ? getStandingsHistoryKey(singleLeague) : "";
+    selectStandingsSeason(historyKey, elements.standingsSeasonSelect.value);
+  });
+}
+if (elements.standingsSeasonPrev) {
+  elements.standingsSeasonPrev.addEventListener("click", () => {
+    const sel = elements.standingsSeasonSelect;
+    if (!sel || sel.selectedIndex < 0 || sel.selectedIndex >= sel.options.length - 1) return;
+    sel.selectedIndex += 1;
+    const selected = selectedCompetitions();
+    const singleLeague = state.selectedLeague !== "all" && selected.length === 1 ? selected[0] : null;
+    const historyKey = singleLeague ? getStandingsHistoryKey(singleLeague) : "";
+    selectStandingsSeason(historyKey, sel.value);
+  });
+}
+if (elements.standingsSeasonNext) {
+  elements.standingsSeasonNext.addEventListener("click", () => {
+    const sel = elements.standingsSeasonSelect;
+    if (!sel || sel.selectedIndex <= 0) return;
+    sel.selectedIndex -= 1;
+    const selected = selectedCompetitions();
+    const singleLeague = state.selectedLeague !== "all" && selected.length === 1 ? selected[0] : null;
+    const historyKey = singleLeague ? getStandingsHistoryKey(singleLeague) : "";
+    selectStandingsSeason(historyKey, sel.value);
+  });
 }
 if (elements.liveStandingsBody) {
   elements.liveStandingsBody.addEventListener("click", handleOpenTeamClick);

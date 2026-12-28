@@ -13,9 +13,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=18">
-    <script src="supabase-config.js?v=18" defer></script>
-    <script src="app.js?v=18" defer></script>
+    <link rel="stylesheet" href="style.css?v=19">
+    <script src="supabase-config.js?v=19" defer></script>
+    <script src="app.js?v=19" defer></script>
   </head>
   <body>
     <aside class="top-advert" id="top-advert" aria-label="Sponsored advertisement" hidden>
@@ -150,9 +150,17 @@
           <div id="lineups-page-content" class="lineups-page-content" aria-live="polite"></div>
         </section>
         <section class="scoreboard standings-view" id="standings-view" aria-label="League standings" hidden>
-          <div class="standings-heading">
-            <h2 id="standings-title">League standings</h2>
-            <span id="standings-source">Loading table…</span>
+          <div class="standings-heading standings-heading--with-year">
+            <div>
+              <h2 id="standings-title">League standings</h2>
+              <span id="standings-source">Loading table…</span>
+            </div>
+            <div class="standings-season-controls" id="standings-season-controls" hidden>
+              <button class="season-nav-btn" id="standings-season-prev" type="button" aria-label="Older season" title="Previous season">←</button>
+              <label class="sr-only" for="standings-season-select">Choose season</label>
+              <select class="standings-season-select" id="standings-season-select"></select>
+              <button class="season-nav-btn" id="standings-season-next" type="button" aria-label="Newer season" title="Next season">→</button>
+            </div>
           </div>
           <div id="standings-content" aria-live="polite"></div>
         </section>

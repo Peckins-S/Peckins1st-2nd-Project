@@ -3371,7 +3371,11 @@ function renderStandings() {
             <tbody>${detail.standings.map((r) => `
               <tr class="${r.isChamp ? "season-row-champ" : r.isRelegated ? "season-row-relegated" : ""}">
                 <td class="table-rank">${escapeHtml(String(r.pos))}</td>
-                <td><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</td>
+                <td>
+                  ${r.teamId
+                    ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(singleLeague.id)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
+                    : `<div class="history-club-cell">${clubBadge({ team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
+                </td>
                 <td>${escapeHtml(r.played)}</td>
                 <td>${escapeHtml(r.won)}</td>
                 <td>${escapeHtml(r.drawn)}</td>
@@ -6106,7 +6110,11 @@ function renderHistorySeasonDetail(archive, active) {
                 ${detail.standings.map((r) => `
                   <tr class="${r.isChamp ? "season-row-champ" : r.isRelegated ? "season-row-relegated" : ""}">
                     <td class="table-rank">${escapeHtml(String(r.pos))}</td>
-                    <td><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</td>
+                    <td>
+                      ${r.teamId
+                        ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(active.league)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
+                        : `<div class="history-club-cell">${clubBadge({ team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
+                    </td>
                     <td>${escapeHtml(r.played)}</td>
                     <td>${escapeHtml(r.won)}</td>
                     <td>${escapeHtml(r.drawn)}</td>
@@ -6168,7 +6176,7 @@ function renderLeagueHistory() {
   const titlesHtml = archive.allTimeTitles && archive.allTimeTitles.length
     ? `<div class="history-titles-strip">
         <span class="history-strip-label">All-Time Titles</span>
-        ${archive.allTimeTitles.slice(0, 8).map((t) => `<span class="history-title-chip"><strong>${escapeHtml(t.club)}</strong> <span>${t.titles}</span></span>`).join("")}
+        ${archive.allTimeTitles.slice(0, 8).map((t) => `<span class="history-title-chip">${t.logo ? clubBadge({ team: t.club, teamId: t.teamId || "", teamLogo: t.logo }, "club-badge--leader") : ""}<strong>${escapeHtml(t.club)}</strong> <span>${t.titles}</span></span>`).join("")}
       </div>`
     : "";
 
@@ -6218,8 +6226,8 @@ function renderLeagueHistory() {
               return `
                 <tr class="history-season-row"${s.wikiPage ? ` data-open-season-wiki="${escapeHtml(s.wikiPage)}" data-open-season-label="${escapeHtml(s.season)}"` : ""}>
                   <td class="history-season-col"><strong>${escapeHtml(s.season)}</strong></td>
-                  <td class="history-champ-cell"><strong>${escapeHtml(s.champion)}</strong>${s.championPts ? ` <span class="history-pts-muted">${escapeHtml(s.championPts)} pts</span>` : ""}</td>
-                  <td>${escapeHtml(s.runnerUp || "—")}${s.score ? ` <span class="history-pts-muted">(${escapeHtml(s.score)})</span>` : ""}</td>
+                  <td class="history-champ-cell"><span class="history-club-cell">${s.championLogo ? clubBadge({ team: s.champion, teamId: s.championId || "", teamLogo: s.championLogo }, "club-badge--table") : ""}<span><strong>${escapeHtml(s.champion)}</strong>${s.championPts ? ` <span class="history-pts-muted">${escapeHtml(s.championPts)} pts</span>` : ""}</span></span></td>
+                  <td><span class="history-club-cell">${s.runnerUpLogo ? clubBadge({ team: s.runnerUp, teamId: "", teamLogo: s.runnerUpLogo }, "club-badge--leader") : ""}<span>${escapeHtml(s.runnerUp || "—")}${s.score ? ` <span class="history-pts-muted">(${escapeHtml(s.score)})</span>` : ""}</span></span></td>
                   ${showScorers ? `<td>${escapeHtml(scorerTxt)}</td>` : ""}
                   ${showAssists ? `<td>${escapeHtml(assistTxt)}</td>` : ""}
                   <td>${s.wikiPage ? `<button class="history-inspect-btn" type="button" data-open-season-wiki="${escapeHtml(s.wikiPage)}" data-open-season-label="${escapeHtml(s.season)}">Open →</button>` : "—"}</td>

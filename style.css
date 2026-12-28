@@ -6538,3 +6538,30 @@ input:focus-visible {
     display: none;
   }
 }
+
+/* Past-Season Club Logo Alignment (v21) */
+.history-club-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.history-club-cell > span {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.history-title-chip .club-badge--leader {
+  width: 18px;
+  height: 18px;
+}
+
+.season-table-panel .table-club-button,
+.standings-view .table-club-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}

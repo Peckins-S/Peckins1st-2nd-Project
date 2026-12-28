@@ -7,6 +7,229 @@ const MAX_SEASON_CACHE = 200;
 const SEASON_TTL_MS = 24 * 60 * 60 * 1000;
 
 const USER_AGENT = "90PlusMinutes/1.0 (https://peckins1st-2nd-project.vercel.app; contact@90plusminutes.app)";
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+const ESPN_TEAMS_CACHE = new Map();
+const CLUB_LOGO_CACHE = new Map();
+const MAX_CLUB_LOGO_CACHE = 800;
+
+const LEAGUE_ESPN_TEAM_SLUGS = {
+  "eng.1": ["eng.1", "eng.2", "eng.3"],
+  "esp.1": ["esp.1", "esp.2"],
+  "ger.1": ["ger.1", "ger.2"],
+  "ita.1": ["ita.1", "ita.2"],
+  "fra.1": ["fra.1", "fra.2"],
+  "usa.1": ["usa.1"],
+  "ned.1": ["ned.1"],
+  "por.1": ["por.1"],
+  "uefa.champions": ["uefa.champions", "eng.1", "esp.1", "ger.1", "ita.1", "fra.1"],
+  "fifa.world": ["fifa.world"]
+};
+
+const CLUB_NAME_ALIASES = {
+  "man united": "manchester united",
+  "man utd": "manchester united",
+  "man city": "manchester city",
+  "spurs": "tottenham hotspur",
+  "tottenham": "tottenham hotspur",
+  "wolves": "wolverhampton wanderers",
+  "brighton": "brighton hove albion",
+  "brighton and hove albion": "brighton hove albion",
+  "newcastle": "newcastle united",
+  "west ham": "west ham united",
+  "nottm forest": "nottingham forest",
+  "nottingham forest": "nottingham forest",
+  "qpr": "queens park rangers",
+  "queens park rangers": "queens park rangers",
+  "sheff wed": "sheffield wednesday",
+  "sheff utd": "sheffield united",
+  "inter": "internazionale",
+  "inter milan": "internazionale",
+  "ac milan": "milan",
+  "psg": "paris saint germain",
+  "bayern": "bayern munich",
+  "bayern munchen": "bayern munich",
+  "dortmund": "borussia dortmund",
+  "leverkusen": "bayer leverkusen",
+  "atletico": "atletico madrid",
+  "atletico de madrid": "atletico madrid",
+  "athletic bilbao": "athletic club",
+  "madrid fc": "real madrid",
+  "psv": "psv eindhoven",
+  "sporting lisbon": "sporting cp",
+  "sporting": "sporting cp"
+};
+
+function normalizeClubKey(name) {
+  const base = decodeHtml(name)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[’'`.-]/g, " ")
+    .replace(/\b(fc|afc|cf|sc|ac|sfc|ssc|sv|tsg|vfb|rb|bc|fk|sk|cd|ud|rc|sd|1|and)\b/g, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return CLUB_NAME_ALIASES[base] || base;
+}
+
+function safeEspnLogoUrl(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  return /^https:\/\/a\.espncdn\.com\//i.test(trimmed) ? trimmed : "";
+}
+
+async function fetchJsonBrowser(url, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: { "User-Agent": BROWSER_UA, "Accept": "application/json" },
+      signal: controller.signal
+    });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getLeagueClubDirectory(leagueKey) {
+  const cached = ESPN_TEAMS_CACHE.get(leagueKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const slugs = LEAGUE_ESPN_TEAM_SLUGS[leagueKey] || [];
+  const map = new Map();
+  if (!slugs.length) return map;
+
+  const responses = await Promise.all(
+    slugs.map((slug) =>
+      fetchJsonBrowser(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(slug)}/teams?limit=60`, 5500)
+    )
+  );
+
+  for (const data of responses) {
+    const teams = (data && data.sports && data.sports[0] && data.sports[0].leagues && data.sports[0].leagues[0] && data.sports[0].leagues[0].teams) || [];
+    for (const entry of teams) {
+      const t = entry && entry.team;
+      if (!t || !t.id) continue;
+      const logo = safeEspnLogoUrl(t.logos && t.logos[0] && t.logos[0].href)
+        || `https://a.espncdn.com/i/teamlogos/soccer/500/${t.id}.png`;
+      const info = { id: String(t.id), logo, name: t.displayName || t.name || "" };
+      for (const variant of [t.displayName, t.shortDisplayName, t.name, t.location]) {
+        const key = normalizeClubKey(variant);
+        if (key && key.length >= 3 && !map.has(key)) {
+          map.set(key, info);
+        }
+      }
+    }
+  }
+
+  if (map.size > 0) {
+    ESPN_TEAMS_CACHE.set(leagueKey, { value: map, expiresAt: Date.now() + SEASON_TTL_MS });
+  }
+  return map;
+}
+
+function findClubInDirectory(dir, clubName) {
+  if (!dir || !dir.size || !clubName) return null;
+  const key = normalizeClubKey(clubName);
+  if (!key) return null;
+  if (dir.has(key)) return dir.get(key);
+
+  // Fuzzy prefix/containment match for clubs like "Wolverhampton Wanderers" vs "Wolves"
+  for (const [k, info] of dir.entries()) {
+    if (key.length >= 5 && k.length >= 5 && (k === key || (k.startsWith(key) && Math.abs(k.length - key.length) <= 8) || (key.startsWith(k) && Math.abs(k.length - key.length) <= 8))) {
+      return info;
+    }
+  }
+  return null;
+}
+
+async function lookupEspnClubLogo(clubName) {
+  const key = normalizeClubKey(clubName);
+  if (!key || key.length < 3) return null;
+  const cached = CLUB_LOGO_CACHE.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const data = await fetchJsonBrowser(
+    `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(clubName)}&type=team&sport=soccer&limit=4`,
+    4500
+  );
+  const items = (data && Array.isArray(data.items)) ? data.items : [];
+  let best = null;
+  let bestScore = 0;
+
+  for (const it of items) {
+    if (!it || it.sport !== "soccer" || !it.id) continue;
+    const rawLogo = it.logos && it.logos[0] && it.logos[0].href;
+    const logo = safeEspnLogoUrl(rawLogo) || `https://a.espncdn.com/i/teamlogos/soccer/500/${it.id}.png`;
+    const candKey = normalizeClubKey(it.displayName || it.name || "");
+    let sc = 0;
+    if (candKey === key) sc += 100;
+    else if (candKey && (candKey.includes(key) || key.includes(candKey))) sc += 55;
+    else {
+      const aTok = key.split(" ").filter((t) => t.length >= 4);
+      const bTok = candKey.split(" ").filter((t) => t.length >= 4);
+      if (aTok.some((t) => bTok.includes(t))) sc += 30;
+    }
+    if (rawLogo) sc += 5;
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = { id: String(it.id), logo, name: it.displayName || it.name || clubName };
+    }
+  }
+
+  const result = bestScore >= 30 ? best : null;
+  CLUB_LOGO_CACHE.set(key, { value: result, expiresAt: Date.now() + (result ? SEASON_TTL_MS : 60 * 60 * 1000) });
+  trimMap(CLUB_LOGO_CACHE, MAX_CLUB_LOGO_CACHE);
+  return result;
+}
+
+async function runLogoPool(items, concurrency, fn) {
+  let idx = 0;
+  async function worker() {
+    while (idx < items.length) {
+      const i = idx;
+      idx += 1;
+      await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+}
+
+async function enrichStandingsLogos(standings, leagueKey) {
+  if (!Array.isArray(standings) || !standings.length) return standings;
+  const dir = await getLeagueClubDirectory(leagueKey);
+  const missing = [];
+
+  for (const row of standings) {
+    const hit = findClubInDirectory(dir, row.team);
+    if (hit) {
+      row.teamId = hit.id;
+      row.teamLogo = hit.logo;
+    } else {
+      row.teamId = "";
+      row.teamLogo = "";
+      missing.push(row);
+    }
+  }
+
+  if (missing.length > 0) {
+    await runLogoPool(missing, 6, async (row) => {
+      const hit = await lookupEspnClubLogo(row.team);
+      if (hit) {
+        row.teamId = hit.id;
+        row.teamLogo = hit.logo;
+      }
+    });
+  }
+  return standings;
+}
 
 const HISTORY_LEAGUES = {
   "eng.1": {
@@ -446,12 +669,12 @@ async function loadLeagueArchive(leagueKey) {
   const cached = LEAGUE_ARCHIVE_CACHE.get(leagueKey);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
 
-  const jobs = [wikiFetch(cfg.wikiPage, "&prop=text")];
+  const jobs = [wikiFetch(cfg.wikiPage, "&prop=text"), getLeagueClubDirectory(leagueKey)];
   if (leagueKey === "eng.1") {
     jobs.push(fetchPremierLeagueScorersMap(), fetchPremierLeagueAssistsMap());
   }
 
-  const [mainParsed, plScorersMap, plAssistsMap] = await Promise.all(jobs);
+  const [mainParsed, clubDir, plScorersMap, plAssistsMap] = await Promise.all(jobs);
   const html = mainParsed && mainParsed.text && mainParsed.text["*"];
   if (!html) return null;
 
@@ -476,12 +699,24 @@ async function loadLeagueArchive(leagueKey) {
     }
   }
 
+  // Attach official club logos for champions, runners-up & all-time title chips
+  for (const s of seasons) {
+    const ch = findClubInDirectory(clubDir, s.champion);
+    s.championLogo = ch ? ch.logo : "";
+    s.championId = ch ? ch.id : "";
+    const ru = findClubInDirectory(clubDir, s.runnerUp);
+    s.runnerUpLogo = ru ? ru.logo : "";
+  }
+
   // Sort newest first
   seasons.sort((a, b) => b.year - a.year);
 
   const hasScorers = seasons.some((s) => Boolean(s.topScorer));
   const hasAssists = seasons.some((s) => Boolean(s.topAssister));
-  const allTimeTitles = buildAllTimeTitles(seasons);
+  const allTimeTitles = buildAllTimeTitles(seasons).map((t) => {
+    const hit = findClubInDirectory(clubDir, t.club);
+    return { ...t, logo: hit ? hit.logo : "", teamId: hit ? hit.id : "" };
+  });
 
   const payload = {
     ok: true,
@@ -639,7 +874,7 @@ async function loadSeasonDetail(leagueKey, wikiPage, seasonLabel) {
     if (html) allTables.push(...parseWikitables(html));
   }
 
-  const standings = parseStandingsFromTables(allTables);
+  const standings = await enrichStandingsLogos(parseStandingsFromTables(allTables), leagueKey);
   const topScorers = parsePlayerStatTable(allTables, /^goals?$/);
   let topAssists = parsePlayerStatTable(allTables, /^assists?$/);
   const cleanSheets = parsePlayerStatTable(allTables, /clean\s*sheets?/);

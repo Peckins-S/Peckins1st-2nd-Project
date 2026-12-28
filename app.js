@@ -3174,9 +3174,29 @@ function downloadIcs(match) {
 
 function getStandingsHistoryKey(league) {
   if (!league) return "";
-  const candidates = [String(league.apiSlug || "").toLowerCase(), String(league.id || "").toLowerCase()];
+  const idMap = {
+    "700": "eng.1",
+    "740": "esp.1",
+    "720": "ger.1",
+    "730": "ita.1",
+    "710": "fra.1",
+    "espn-775": "uefa.champions",
+    "775": "uefa.champions",
+    "espn-715": "por.1",
+    "715": "por.1",
+    "espn-725": "ned.1",
+    "725": "ned.1",
+    "espn-770": "usa.1",
+    "770": "usa.1"
+  };
+  const candidates = [
+    String(league.apiSlug || "").toLowerCase(),
+    String(league.id || "").toLowerCase(),
+    String(league.espnId || "").toLowerCase()
+  ];
   for (const c of candidates) {
     if (HISTORY_LEAGUE_OPTIONS.some((o) => o.id === c)) return c;
+    if (idMap[c]) return idMap[c];
   }
   return "";
 }
@@ -3187,7 +3207,7 @@ async function ensureStandingsHistoryArchive(historyKey) {
   if (!historyKey || state.leagueHistoryCache.has(historyKey) || standingsArchivePending.has(historyKey)) return;
   standingsArchivePending.add(historyKey);
   try {
-    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(historyKey)}`);
+    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(historyKey)}&v=2`);
     if (!resp.ok) return;
     const data = await resp.json();
     if (data && data.ok && Array.isArray(data.seasons)) {
@@ -3276,7 +3296,8 @@ async function selectStandingsSeason(historyKey, wikiPage) {
     const params = new URLSearchParams({
       league: historyKey,
       wikiPage: row.wikiPage,
-      season: row.season || ""
+      season: row.season || "",
+      v: "2"
     });
     const resp = await fetch(`/api/league-history?${params.toString()}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -3373,8 +3394,8 @@ function renderStandings() {
                 <td class="table-rank">${escapeHtml(String(r.pos))}</td>
                 <td>
                   ${r.teamId
-                    ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(singleLeague.id)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
-                    : `<div class="history-club-cell">${clubBadge({ team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
+                    ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(singleLeague.id)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ name: r.team, team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
+                    : `<div class="history-club-cell">${clubBadge({ name: r.team, team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
                 </td>
                 <td>${escapeHtml(r.played)}</td>
                 <td>${escapeHtml(r.won)}</td>
@@ -5919,7 +5940,7 @@ async function loadLeagueHistory(leagueKey, force = false) {
   const reqId = ++state.historyRequest;
   renderLeagueHistory();
   try {
-    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(key)}`);
+    const resp = await fetch(`/api/league-history?league=${encodeURIComponent(key)}&v=2`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (reqId !== state.historyRequest) return;
@@ -5951,7 +5972,8 @@ async function loadSeasonDetail(leagueKey, seasonRow) {
     const params = new URLSearchParams({
       league: leagueKey,
       wikiPage: seasonRow.wikiPage,
-      season: seasonRow.season || ""
+      season: seasonRow.season || "",
+      v: "2"
     });
     const resp = await fetch(`/api/league-history?${params.toString()}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -6112,8 +6134,8 @@ function renderHistorySeasonDetail(archive, active) {
                     <td class="table-rank">${escapeHtml(String(r.pos))}</td>
                     <td>
                       ${r.teamId
-                        ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(active.league)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
-                        : `<div class="history-club-cell">${clubBadge({ team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
+                        ? `<button class="table-club-button" type="button" data-open-team="${escapeHtml(r.teamId)}" data-team-name="${escapeHtml(r.team)}" data-league-id="${escapeHtml(active.league)}" title="Open ${escapeHtml(r.team)} hub">${clubBadge({ name: r.team, team: r.team, teamId: r.teamId, teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></button>`
+                        : `<div class="history-club-cell">${clubBadge({ name: r.team, team: r.team, teamId: "", teamLogo: r.teamLogo || "" }, "club-badge--table")}<span><strong>${escapeHtml(r.team)}</strong>${r.isChamp ? ` <span class="history-champ-tag">C</span>` : r.isRelegated ? ` <span class="history-rel-tag">R</span>` : ""}</span></div>`}
                     </td>
                     <td>${escapeHtml(r.played)}</td>
                     <td>${escapeHtml(r.won)}</td>

@@ -24,7 +24,7 @@ const LEAGUE_ESPN_TEAM_SLUGS = {
   "ned.1": ["ned.1"],
   "por.1": ["por.1"],
   "uefa.champions": ["uefa.champions", "eng.1", "esp.1", "ger.1", "ita.1", "fra.1"],
-  "fifa.world": ["fifa.world"]
+  "fifa.world": ["fifa.world", "uefa.euro", "conmebol.america"]
 };
 
 const CLUB_NAME_ALIASES = {
@@ -48,31 +48,52 @@ const CLUB_NAME_ALIASES = {
   "inter milan": "internazionale",
   "ac milan": "milan",
   "psg": "paris saint germain",
+  "olympique lyonnais": "lyon",
+  "olympique marseille": "marseille",
+  "stade rennais": "rennes",
+  "stade brestois": "brest",
+  "stade reims": "reims",
   "bayern": "bayern munich",
   "bayern munchen": "bayern munich",
   "dortmund": "borussia dortmund",
   "leverkusen": "bayer leverkusen",
+  "koln": "fc cologne",
+  "fc koln": "fc cologne",
+  "cologne": "fc cologne",
+  "hoffenheim": "tsg hoffenheim",
+  "mainz": "mainz",
+  "gladbach": "borussia monchengladbach",
   "atletico": "atletico madrid",
   "atletico de madrid": "atletico madrid",
   "athletic bilbao": "athletic club",
   "madrid fc": "real madrid",
+  "deportivo la coruna": "deportivo la coruna",
+  "az": "az alkmaar",
   "psv": "psv eindhoven",
+  "estrela da amadora": "estrela",
+  "estrela amadora": "estrela",
   "sporting lisbon": "sporting cp",
-  "sporting": "sporting cp"
+  "sporting": "sporting cp",
+  "chievo": "chievo verona",
+  "hellas verona": "verona",
+  "west germany": "germany",
+  "czechoslovakia": "czechia",
+  "soviet union": "russia",
+  "yugoslavia": "serbia"
 };
 
 function normalizeClubKey(name) {
-  const base = decodeHtml(name)
+  const raw = decodeHtml(name)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/[’'`.-]/g, " ")
-    .replace(/\b(fc|afc|cf|sc|ac|sfc|ssc|sv|tsg|vfb|rb|bc|fk|sk|cd|ud|rc|sd|1|and)\b/g, " ")
+    .replace(/\b(1899|1860|1848|1909|1907|1904|04|05|96|98|fc|afc|cf|sc|ac|as|us|ss|acf|ogc|osc|fsv|vfl|bv|bsc|ksc|sl|cp|sfc|ssc|sv|tsg|vfb|rb|bc|fk|sk|cd|ud|rc|rcd|sd|de|da|do|1|and)\b/g, " ")
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return CLUB_NAME_ALIASES[base] || base;
+  return CLUB_NAME_ALIASES[raw] || raw;
 }
 
 function safeEspnLogoUrl(url) {
@@ -122,7 +143,7 @@ async function getLeagueClubDirectory(leagueKey) {
       const info = { id: String(t.id), logo, name: t.displayName || t.name || "" };
       for (const variant of [t.displayName, t.shortDisplayName, t.name, t.location]) {
         const key = normalizeClubKey(variant);
-        if (key && key.length >= 3 && !map.has(key)) {
+        if (key && key.length >= 2 && !map.has(key)) {
           map.set(key, info);
         }
       }
@@ -147,17 +168,29 @@ function findClubInDirectory(dir, clubName) {
       return info;
     }
   }
+  // Unique significant token fallback (e.g. "1899 Hoffenheim" -> "hoffenheim", "Estrela da Amadora" -> "estrela")
+  const tokens = key.split(" ").filter((t) => t.length >= 6 && !["united", "athletic", "atletico", "sporting", "racing", "dynamo", "olympique", "borussia", "real", "inter", "saint", "madrid", "london", "city"].includes(t));
+  for (const tok of tokens) {
+    const matches = [];
+    for (const [k, info] of dir.entries()) {
+      if (k.split(" ").includes(tok)) {
+        if (!matches.some((m) => m.id === info.id)) matches.push(info);
+      }
+    }
+    if (matches.length === 1) return matches[0];
+  }
   return null;
 }
 
 async function lookupEspnClubLogo(clubName) {
   const key = normalizeClubKey(clubName);
-  if (!key || key.length < 3) return null;
+  if (!key || key.length < 2) return null;
   const cached = CLUB_LOGO_CACHE.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
 
+  const queryTerm = CLUB_NAME_ALIASES[key] || key || clubName;
   const data = await fetchJsonBrowser(
-    `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(clubName)}&type=team&sport=soccer&limit=4`,
+    `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(queryTerm)}&type=team&sport=soccer&limit=5`,
     4500
   );
   const items = (data && Array.isArray(data.items)) ? data.items : [];
@@ -565,15 +598,28 @@ async function fetchPremierLeagueScorersMap() {
 }
 
 function parseGenericArchiveTable(leagueKey, tables) {
-  let candidates = tables.filter((t) => {
-    const h = t.headers.map((x) => x.toLowerCase()).join(" | ");
-    return (/(season|year)/.test(h) && /(champion|winner)/.test(h) && t.rows.length >= 15);
+  // Promote row 1 as header when row 0 is a grouped banner (e.g. Primeira Liga: ["Clubs", "Players"])
+  const normalizedTables = tables.map((t) => {
+    const h0 = t.headers.map((x) => x.toLowerCase()).join(" | ");
+    if (!/(season|year)/.test(h0) && t.rows.length > 2) {
+      const h1 = (t.rows[0].cells || []).map((x) => x.toLowerCase()).join(" | ");
+      if (/(season|year)/.test(h1) && /(champion|winner)/.test(h1)) {
+        return { headers: t.rows[0].cells, rows: t.rows.slice(1) };
+      }
+    }
+    return t;
   });
 
-  // For leagues with pre-modern tables (e.g. Germany, Italy, France), prefer the longest modern/overall table
-  if (leagueKey === "ita.1" || leagueKey === "ger.1" || leagueKey === "ned.1" || leagueKey === "fra.1" || leagueKey === "eng.1" || leagueKey === "esp.1") {
-    candidates.sort((a, b) => b.rows.length - a.rows.length);
-  }
+  let candidates = normalizedTables.filter((t) => {
+    const h = t.headers.map((x) => x.toLowerCase());
+    const hStr = h.join(" | ");
+    // Skip summary tally tables (e.g. MLS Cup "Apps | Team | Champion(s)")
+    if (h[0] && /^(apps|rank|club|team)$/.test(h[0].trim())) return false;
+    return (/(season|year)/.test(hStr) && /(champion|winner)/.test(hStr) && t.rows.length >= 15);
+  });
+
+  // Prefer the longest chronological champions table across leagues
+  candidates.sort((a, b) => b.rows.length - a.rows.length);
   const best = candidates[0];
   if (!best) return [];
 
@@ -592,11 +638,17 @@ function parseGenericArchiveTable(leagueKey, tables) {
   const seasons = [];
 
   for (const row of best.rows) {
-    const rawSeason = seasonIdx !== -1 ? (row.cells[seasonIdx] || "") : "";
+    const seasonColOffset = !/\d{4}/.test(row.cells[seasonIdx] || "") && h[seasonIdx + 1] === h[seasonIdx] && /\d{4}/.test(row.cells[seasonIdx + 1] || "")
+      ? 1
+      : 0;
+    const cellAt = (idx) => (idx !== -1 ? (row.cells[idx] || "") : "");
+    const linkAt = (idx) => (idx !== -1 ? (row.links[idx] || "") : "");
+
+    const rawSeason = cellAt(seasonIdx + seasonColOffset);
     const yearNum = extractYearNum(rawSeason);
     if (!yearNum || yearNum < 1880 || yearNum > 2030) continue;
     // Skip section divider rows that repeat the same year or lack a champion
-    const rawChamp = champIdx !== -1 ? (row.cells[champIdx] || "") : "";
+    const rawChamp = cellAt(champIdx);
     if (!rawChamp || /^(no competition|suspended|cancelled|abandoned|world war)/i.test(rawChamp)) continue;
     if (/(football league|premier league \(|serie a \(|bundesliga \(|division 1)/i.test(rawSeason) && rawChamp === rawSeason) continue;
 
@@ -605,8 +657,8 @@ function parseGenericArchiveTable(leagueKey, tables) {
     if (seenSeasons.has(dedupeKey)) continue;
     seenSeasons.add(dedupeKey);
 
-    let topScorer = scorerIdx !== -1 ? (row.cells[scorerIdx] || "").trim() : "";
-    let topScorerGoals = goalsIdx !== -1 ? cleanGoalCount(row.cells[goalsIdx] || "") : "";
+    let topScorer = cellAt(scorerIdx).trim();
+    let topScorerGoals = cleanGoalCount(cellAt(goalsIdx));
 
     // Serie A & Bundesliga often combine "Player (Club) (29)" in one cell
     if (topScorer && !topScorerGoals) {
@@ -616,18 +668,18 @@ function parseGenericArchiveTable(leagueKey, tables) {
         topScorer = topScorer.replace(/\(\d+\)\s*$/, "").trim();
       }
     }
-    if (clubScorerIdx !== -1 && topScorer && row.cells[clubScorerIdx]) {
-      topScorer = `${topScorer} (${cleanClubName(row.cells[clubScorerIdx])})`;
+    if (clubScorerIdx !== -1 && topScorer && cellAt(clubScorerIdx)) {
+      topScorer = `${topScorer} (${cleanClubName(cellAt(clubScorerIdx))})`;
     }
     if (/^(not awarded|—|-|tbd|n\/a)$/i.test(topScorer)) topScorer = "";
 
-    const rawWiki = seasonIdx !== -1 ? (row.links[seasonIdx] || "") : "";
+    const rawWiki = linkAt(seasonIdx + seasonColOffset);
     const wikiPage = rawWiki && !/List_of_/i.test(rawWiki) ? rawWiki : "";
 
-    const runnerUp = runnerIdx !== -1 ? cleanClubName(row.cells[runnerIdx] || "") : "";
-    const thirdPlace = thirdIdx !== -1 ? cleanClubName(row.cells[thirdIdx] || "") : "";
-    const score = scoreIdx !== -1 ? (row.cells[scoreIdx] || "").trim() : "";
-    const championPts = ptsIdx !== -1 ? cleanGoalCount(row.cells[ptsIdx] || "") : "";
+    const runnerUp = cleanClubName(cellAt(runnerIdx));
+    const thirdPlace = cleanClubName(cellAt(thirdIdx));
+    const score = cellAt(scoreIdx).trim();
+    const championPts = cleanGoalCount(cellAt(ptsIdx));
 
     seasons.push({
       season: rawSeason.replace(/\s*\(.*?\)\s*/g, "").trim(),
@@ -717,6 +769,29 @@ async function loadLeagueArchive(leagueKey) {
     const hit = findClubInDirectory(clubDir, t.club);
     return { ...t, logo: hit ? hit.logo : "", teamId: hit ? hit.id : "" };
   });
+
+  // Backfill missing logos for top All-Time Titles clubs and apply back to seasons
+  const missingTitles = allTimeTitles.filter((t) => !t.logo);
+  if (missingTitles.length > 0) {
+    await runLogoPool(missingTitles, 5, async (t) => {
+      const hit = await lookupEspnClubLogo(t.club);
+      if (hit) {
+        t.logo = hit.logo;
+        t.teamId = hit.id;
+      }
+    });
+    const backfilled = new Map(allTimeTitles.filter((t) => t.logo).map((t) => [normalizeClubKey(t.club), t]));
+    for (const s of seasons) {
+      if (!s.championLogo) {
+        const hit = backfilled.get(normalizeClubKey(s.champion));
+        if (hit) { s.championLogo = hit.logo; s.championId = hit.teamId; }
+      }
+      if (!s.runnerUpLogo) {
+        const hit = backfilled.get(normalizeClubKey(s.runnerUp));
+        if (hit) s.runnerUpLogo = hit.logo;
+      }
+    }
+  }
 
   const payload = {
     ok: true,

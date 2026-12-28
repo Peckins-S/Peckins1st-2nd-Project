@@ -299,6 +299,7 @@ const state = {
   goalVideoLookupCache: new Map(),
   goalVideoLookupRequest: 0,
   activeGoalAlternateIndex: 0,
+  faceImageCache: new Map(),
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -428,6 +429,13 @@ document.addEventListener("error", (event) => {
   if (image.classList.contains("match-media-image")) {
     const card = image.closest(".match-media-card");
     if (card) card.hidden = true;
+    return;
+  }
+  if (image.classList.contains("goal-cast-img")) {
+    const fb = image.dataset.illusFallback;
+    if (fb && image.src !== fb) {
+      image.src = fb;
+    }
     return;
   }
   if (image.classList.contains("global-search-avatar-img")
@@ -1581,6 +1589,41 @@ function extractMatchGoals(summary, match) {
     return /\bgoal\b|penalty\s*-\s*scored|own\s*goal/i.test(typeText);
   };
 
+  const homeRoster = match ? getTeamRoster(summary, match.home, "home") : { players: [], kitColor: "#22c55e" };
+  const awayRoster = match ? getTeamRoster(summary, match.away, "away") : { players: [], kitColor: "#ef4444" };
+  const espnHeadshotFor = (id) => (id && /^\d+$/.test(String(id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${id}.png` : "");
+  const findRosterPlayer = (roster, id, name) => {
+    const list = (roster && Array.isArray(roster.players)) ? roster.players : [];
+    if (id) {
+      const byId = list.find((p) => String(p.id || "") === String(id));
+      if (byId) return byId;
+    }
+    const norm = normalizeGoalText(name);
+    if (!norm) return null;
+    return list.find((p) => normalizeGoalText(p.name) === norm)
+      || list.find((p) => {
+        const last = norm.split(/\s+/).slice(-1)[0];
+        return last && last.length >= 4 && normalizeGoalText(p.name).includes(last);
+      })
+      || null;
+  };
+  const pickDefendersAndGk = (roster) => {
+    const list = (roster && Array.isArray(roster.players)) ? roster.players : [];
+    const starters = list.filter((p) => p.starter);
+    const pool = starters.length ? starters : list;
+    const gk = pool.find((p) => /^(G|GK)$/i.test(String(p.positionAbbr || "")) || /goal/i.test(String(p.position || "")))
+      || pool[0]
+      || null;
+    const defs = pool
+      .filter((p) => p !== gk && (/^(CD|CB|LB|RB|LWB|RWB|D|DF)/i.test(String(p.positionAbbr || "")) || /defend|back/i.test(String(p.position || ""))))
+      .slice(0, 2);
+    const fallbackDefs = defs.length >= 2 ? defs : [...defs, ...pool.filter((p) => p !== gk && !defs.includes(p))].slice(0, 2);
+    return {
+      gk: gk ? { id: String(gk.id || ""), name: gk.name || "Goalkeeper", number: gk.number || "1", headshot: espnHeadshotFor(gk.id) } : { id: "", name: "Goalkeeper", number: "1", headshot: "" },
+      defenders: fallbackDefs.map((d) => ({ id: String(d.id || ""), name: d.name || "Defender", number: d.number || "", headshot: espnHeadshotFor(d.id) }))
+    };
+  };
+
   for (const item of events) {
     if (!isScoringEvent(item)) continue;
     const typeText = (item.type && (item.type.text || item.type.name)) || "Goal";
@@ -1589,22 +1632,34 @@ function extractMatchGoals(summary, match) {
     const clock = (item.clock && (item.clock.displayValue || item.clock.value))
       || item.time || (item.period && item.period.displayValue) || "•";
     const participants = Array.isArray(item.participants) ? item.participants : [];
-    const scorerFromPart = participants[0] && participants[0].athlete
-      ? (participants[0].athlete.displayName || participants[0].athlete.fullName || "")
-      : "";
-    const assisterFromPart = participants[1] && participants[1].athlete
-      ? (participants[1].athlete.displayName || participants[1].athlete.fullName || "")
-      : "";
-    const fallbackScorer = (item.athlete && (item.athlete.displayName || item.athlete.fullName))
-      || shortText.replace(/\s*(own\s*)?goal.*$/i, "").trim()
-      || "Goalscorer";
+    const scorerAth = participants[0] && participants[0].athlete ? participants[0].athlete : (item.athlete || null);
+    const assisterAth = participants[1] && participants[1].athlete ? participants[1].athlete : null;
+    const scorerFromPart = scorerAth ? (scorerAth.displayName || scorerAth.fullName || "") : "";
+    const assisterFromPart = assisterAth ? (assisterAth.displayName || assisterAth.fullName || "") : "";
+    const fallbackScorer = shortText.replace(/\s*(own\s*)?goal.*$/i, "").trim() || "Goalscorer";
     const scorer = scorerFromPart || fallbackScorer;
     const assister = assisterFromPart || "";
+    const scorerId = scorerAth && scorerAth.id ? String(scorerAth.id) : "";
+    const assisterId = assisterAth && assisterAth.id ? String(assisterAth.id) : "";
     const teamObj = item.team || {};
     const teamId = teamObj.id ? String(teamObj.id) : "";
     const isHome = match ? sameTeam(teamObj, match.home) : false;
     const teamName = teamObj.displayName || teamObj.name
       || (match ? (isHome ? (match.home.displayName || match.home.name) : (match.away.displayName || match.away.name)) : "Team");
+    const concedingTeam = match
+      ? (isHome ? (match.away.displayName || match.away.name) : (match.home.displayName || match.home.name))
+      : "the defense";
+    const attRoster = isHome ? homeRoster : awayRoster;
+    const defRoster = isHome ? awayRoster : homeRoster;
+    const scorerMeta = findRosterPlayer(attRoster, scorerId, scorer);
+    const assisterMeta = assister ? findRosterPlayer(attRoster, assisterId, assister) : null;
+    const resolvedScorerId = scorerId || (scorerMeta && scorerMeta.id ? String(scorerMeta.id) : "");
+    const resolvedAssisterId = assisterId || (assisterMeta && assisterMeta.id ? String(assisterMeta.id) : "");
+    const { gk, defenders } = pickDefendersAndGk(defRoster);
+
+    const minMatch = String(clock).match(/(\d+)/);
+    const minuteNum = minMatch ? Number(minMatch[1]) : null;
+    const isStoppageTime = /\+/.test(String(clock));
 
     const numOrNull = (v) => {
       const n = Number(v);
@@ -1614,13 +1669,26 @@ function extractMatchGoals(summary, match) {
     const goal = {
       id: String(item.id || `${clock}-${scorer}`),
       clock: String(clock),
+      minuteNum,
+      isStoppageTime,
       typeText,
       text,
       shortText,
       scorer,
+      scorerId: resolvedScorerId,
+      scorerNumber: (scorerMeta && scorerMeta.number) || "",
+      scorerHeadshot: espnHeadshotFor(resolvedScorerId),
       assister,
+      assisterId: resolvedAssisterId,
+      assisterNumber: (assisterMeta && assisterMeta.number) || "",
+      assisterHeadshot: espnHeadshotFor(resolvedAssisterId),
       teamId,
       teamName,
+      concedingTeam,
+      gk,
+      defenders,
+      attKitColor: (attRoster && attRoster.kitColor) || "#22c55e",
+      defKitColor: (defRoster && defRoster.kitColor) || "#ef4444",
       isHome,
       matchLabel: match ? `${match.home.displayName || match.home.name} vs ${match.away.displayName || match.away.name}` : teamName,
       homeName: match ? (match.home.displayName || match.home.name || "") : "",
@@ -5948,6 +6016,213 @@ function buildGoalReplayCoords(goal) {
   };
 }
 
+function analyzeGoalTactics(goal) {
+  const textLower = String(goal.text || "").toLowerCase();
+  const conceding = goal.concedingTeam || "the opposition";
+  const gkName = (goal.gk && goal.gk.name) ? goal.gk.name : "the goalkeeper";
+  const fx = goal.fieldX != null ? (goal.fieldX < 50 ? 100 - goal.fieldX : goal.fieldX) : 88;
+  const fy = goal.fieldY != null ? goal.fieldY : 50;
+
+  let finish = "a composed close-range finish";
+  if (goal.isOwnGoal) finish = "an unfortunate deflection/clearance into their own net";
+  else if (goal.isPenalty) finish = "a confident penalty kick";
+  else if (/free\s*kick/i.test(`${goal.typeText} ${textLower}`)) finish = "a direct free kick";
+  else if (goal.isVolley && /right\s*foot/i.test(textLower)) finish = "a crisp right-footed volley";
+  else if (goal.isVolley && /left\s*foot/i.test(textLower)) finish = "a crisp left-footed volley";
+  else if (goal.isVolley) finish = "a clean first-time volley";
+  else if (goal.isHeader) finish = "a powerful header";
+  else if (/left\s*foot/i.test(textLower)) finish = "a sharp left-footed shot";
+  else if (/right\s*foot/i.test(textLower)) finish = "a clinical right-footed shot";
+
+  let zone = "from the centre of the penalty box";
+  if (/very\s*close\s*range|six\s*yard|6-yard/i.test(textLower) || fx >= 94) {
+    zone = "from inside the 6-yard box";
+  } else if (/outside\s*the\s*box|long\s*range/i.test(textLower) || fx < 82) {
+    zone = "from outside the penalty area";
+  } else if (/left\s*side\s*of\s*the\s*box/i.test(textLower) || fy < 35) {
+    zone = "from the left channel of the box";
+  } else if (/right\s*side\s*of\s*the\s*box/i.test(textLower) || fy > 65) {
+    zone = "from the right channel of the box";
+  }
+
+  let placement = `past ${gkName}`;
+  if (/bottom\s*left/i.test(textLower)) placement = `into the bottom-left corner past ${gkName}`;
+  else if (/bottom\s*right/i.test(textLower)) placement = `into the bottom-right corner past ${gkName}`;
+  else if (/top\s*left/i.test(textLower)) placement = `into the top-left corner out of ${gkName}’s reach`;
+  else if (/top\s*right/i.test(textLower)) placement = `into the top-right corner out of ${gkName}’s reach`;
+  else if (/high\s*centre|roof\s*of\s*the\s*net/i.test(textLower)) placement = `high into the centre of the goal past ${gkName}`;
+  else if (/centre\s*of\s*the\s*goal/i.test(textLower)) placement = `through the middle past ${gkName}`;
+
+  let buildUp = "";
+  if (goal.isOwnGoal) {
+    buildUp = `${goal.teamName} applied relentless pressure inside ${conceding}’s penalty area, forcing `;
+  } else if (goal.isPenalty) {
+    buildUp = `Stepping up to the spot in minute ${goal.clock}, ${goal.scorer} kept their nerve and buried `;
+  } else if (goal.assister) {
+    const passType = /corner/i.test(textLower) ? "whipped in a corner"
+      : /cross/i.test(textLower) ? "delivered a dangerous cross"
+        : /through\s*ball/i.test(textLower) ? "threaded a splitting through-ball"
+          : /header/i.test(textLower) ? "created the opening"
+            : "picked out the key pass";
+    buildUp = `${goal.assister} ${passType} to find ${goal.scorer} in space, who struck `;
+  } else {
+    buildUp = `${goal.scorer} found a pocket of space for ${goal.teamName} and fired `;
+  }
+  const howScored = `${buildUp}${finish} ${zone}, placing it ${placement}.`;
+
+  let mistakeLabel = "UNMARKED GAP";
+  let mistakeCore = "";
+  if (goal.isPenalty) {
+    mistakeLabel = "PENALTY FOUL";
+    mistakeCore = `${conceding} committed a reckless challenge or foul inside their own penalty box, handing ${goal.scorer} an uncontested 12-yard chance against ${gkName}. Staying on their feet and jockeying wide would have avoided giving away a cheap goal.`;
+  } else if (goal.isOwnGoal) {
+    mistakeLabel = "DEFENSIVE ERROR";
+    mistakeCore = `A communication breakdown and rushed clearing touch inside their own box caused ${conceding} to turn the ball past ${gkName}. Someone needed to take command early and clear firmly to the touchline.`;
+  } else if (goal.isHeader || /corner|cross|set\s*piece/i.test(textLower)) {
+    mistakeLabel = "LOST MARKER";
+    mistakeCore = `${conceding} lost their man in the penalty box and failed to attack the aerial delivery first. By allowing ${goal.scorer} a free jump/contact ${zone}, they left ${gkName} with almost no chance to react.`;
+  } else if (fx >= 88 && fy >= 35 && fy <= 65) {
+    mistakeLabel = "BALL-WATCHING";
+    mistakeCore = `${conceding}’s centre-backs got caught ball-watching and left a huge pocket open right in front of ${gkName}. Nobody tracked ${goal.scorer}’s run ${zone} or got close enough to block the shot.`;
+  } else if (fx >= 83 && (fy < 35 || fy > 65)) {
+    mistakeLabel = "BEATEN WIDE";
+    mistakeCore = `${conceding}’s wide defender failed to close down the angle ${zone} and didn’t recover quickly enough to block the shooting lane, leaving the near/far post exposed behind ${gkName}.`;
+  } else {
+    mistakeLabel = "POOR PRESS";
+    mistakeCore = `${conceding}’s midfield screen dropped too deep and failed to press ${goal.scorer} quickly enough ${zone}. Giving an attacker that much time and space without a blocking defender invites the shot.`;
+  }
+
+  let timingNote = "";
+  if (goal.isStoppageTime) {
+    timingNote = ` Stoppage-time fatigue (${goal.clock}) also caused ${conceding}’s shape to unravel right when focus mattered most.`;
+  } else if (goal.minuteNum !== null && goal.minuteNum <= 10) {
+    timingNote = ` Switching off in the opening 10 minutes (${goal.clock}) before their defensive line settled proved instantly costly.`;
+  }
+
+  return {
+    howScored,
+    opponentMistake: `${mistakeCore}${timingNote}`,
+    mistakeLabel
+  };
+}
+
+function getGoalFaceImage(url, onLoadCallback) {
+  if (!url) return null;
+  const cached = state.faceImageCache.get(url);
+  if (cached) return cached.status === "loaded" ? cached.img : null;
+  const entry = { status: "loading", img: null };
+  state.faceImageCache.set(url, entry);
+  const img = new Image();
+  img.referrerPolicy = "no-referrer";
+  img.onload = () => {
+    entry.status = "loaded";
+    entry.img = img;
+    if (typeof onLoadCallback === "function") onLoadCallback();
+  };
+  img.onerror = () => {
+    entry.status = "failed";
+  };
+  img.src = url;
+  return null;
+}
+
+function hashSeed(text) {
+  let h = 0;
+  const s = String(text || "player");
+  for (let i = 0; i < s.length; i += 1) {
+    h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+function buildIllustratedFaceDataUrl(name, id, jerseyColor) {
+  const seed = hashSeed(`${name}:${id}`);
+  const skins = ["#f6d0b1", "#e8b48a", "#c98b5b", "#9b643d", "#6d4227", "#f1c29b"];
+  const hairs = ["#1f1712", "#3b281d", "#5a3a22", "#9e6b35", "#2a2320", "#171412"];
+  const skin = skins[seed % skins.length];
+  const hair = hairs[(seed >> 3) % hairs.length];
+  const hairStyle = (seed >> 6) % 4;
+  const shirt = /^#[0-9a-f]{6}$/i.test(jerseyColor || "") ? jerseyColor : "#22c55e";
+
+  let hairSvg = "";
+  if (hairStyle === 0) {
+    hairSvg = `<path d="M18 32 C18 14, 46 14, 46 32 C43 22, 21 22, 18 32 Z" fill="${hair}"/>`;
+  } else if (hairStyle === 1) {
+    hairSvg = `<circle cx="32" cy="24" r="14" fill="${hair}"/><circle cx="21" cy="25" r="7" fill="${hair}"/><circle cx="43" cy="25" r="7" fill="${hair}"/>`;
+  } else if (hairStyle === 2) {
+    hairSvg = `<path d="M18 29 Q22 12 32 14 Q42 12 46 29 Q40 21 32 23 Q24 21 18 29 Z" fill="${hair}"/>`;
+  } else {
+    hairSvg = `<path d="M19 30 C20 17, 44 17, 45 30 L42 23 L22 23 Z" fill="${hair}"/>`;
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+    <rect width="64" height="64" fill="#18231b"/>
+    <path d="M10 64 C12 49, 22 46, 32 46 C42 46, 52 49, 54 64 Z" fill="${shirt}"/>
+    <rect x="27" y="41" width="10" height="9" rx="4" fill="${skin}"/>
+    <ellipse cx="32" cy="31" rx="13" ry="15" fill="${skin}"/>
+    ${hairSvg}
+    <circle cx="27" cy="31" r="1.8" fill="#161616"/>
+    <circle cx="37" cy="31" r="1.8" fill="#161616"/>
+    <path d="M24 27.5 Q27 26.2 29.5 27.5" stroke="${hair}" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+    <path d="M34.5 27.5 Q37 26.2 40 27.5" stroke="${hair}" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+    <path d="M28 38 Q32 40.5 36 38" stroke="#6f3f2d" stroke-width="1.7" fill="none" stroke-linecap="round"/>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function drawIllustratedFaceOnCanvas(ctx, x, y, r, name, id, jerseyColor) {
+  const seed = hashSeed(`${name}:${id}`);
+  const skins = ["#f6d0b1", "#e8b48a", "#c98b5b", "#9b643d", "#6d4227", "#f1c29b"];
+  const hairs = ["#1f1712", "#3b281d", "#5a3a22", "#9e6b35", "#2a2320", "#171412"];
+  const skin = skins[seed % skins.length];
+  const hair = hairs[(seed >> 3) % hairs.length];
+  const hairStyle = (seed >> 6) % 4;
+  const shirt = /^#[0-9a-f]{6}$/i.test(jerseyColor || "") ? jerseyColor : "#22c55e";
+
+  ctx.fillStyle = "#172219";
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  // Mini jersey shoulders
+  ctx.fillStyle = shirt;
+  ctx.beginPath();
+  ctx.ellipse(x, y + r * 0.95, r * 0.9, r * 0.55, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // Neck + head
+  ctx.fillStyle = skin;
+  ctx.fillRect(x - r * 0.22, y + r * 0.28, r * 0.44, r * 0.36);
+  ctx.beginPath();
+  ctx.ellipse(x, y - r * 0.05, r * 0.52, r * 0.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hair styles
+  ctx.fillStyle = hair;
+  if (hairStyle === 1) {
+    ctx.beginPath();
+    ctx.arc(x, y - r * 0.38, r * 0.55, Math.PI, Math.PI * 2);
+    ctx.arc(x - r * 0.36, y - r * 0.3, r * 0.24, 0, Math.PI * 2);
+    ctx.arc(x + r * 0.36, y - r * 0.3, r * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(x, y - r * 0.16, r * 0.54, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.fill();
+  }
+
+  // Eyes & determined smile
+  ctx.fillStyle = "#161616";
+  ctx.beginPath();
+  ctx.arc(x - r * 0.2, y - r * 0.06, r * 0.08, 0, Math.PI * 2);
+  ctx.arc(x + r * 0.2, y - r * 0.06, r * 0.08, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "#6e3e2c";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(x, y + r * 0.14, r * 0.2, 0.2, Math.PI - 0.2);
+  ctx.stroke();
+}
+
 function startGoalCanvasReplay(goal) {
   if (state.goalReplayRaf) cancelAnimationFrame(state.goalReplayRaf);
   const canvas = elements.goalVideoBody && elements.goalVideoBody.querySelector("#goal-replay-canvas");
@@ -5962,8 +6237,8 @@ function startGoalCanvasReplay(goal) {
   canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+  const tactics = analyzeGoalTactics(goal);
   const coords = buildGoalReplayCoords(goal);
-  // Map attacking half (x: 50..104 -> canvas x: 40..570, y: 0..100 -> canvas y: 28..352)
   const mapX = (fx) => 40 + ((fx - 50) / 54) * 530;
   const mapY = (fy) => 28 + (fy / 100) * 324;
 
@@ -5979,14 +6254,24 @@ function startGoalCanvasReplay(goal) {
   const pShotX = mapX(coords.shotX);
   const pShotY = mapY(coords.shotY);
 
-  const totalMs = 4600;
+  const defenders = Array.isArray(goal.defenders) ? goal.defenders : [];
+  const def1Meta = defenders[0] || { id: "d1", name: "Defender", headshot: "" };
+  const def2Meta = defenders[1] || { id: "d2", name: "Defender", headshot: "" };
+  const gkMeta = goal.gk || { id: "gk", name: "Goalkeeper", headshot: "" };
+
+  // Trigger non-blocking preload of real ESPN headshots (swap seamlessly when loaded)
+  const triggerRedraw = () => {};
+  [goal.scorerHeadshot, goal.assisterHeadshot, gkMeta.headshot, def1Meta.headshot, def2Meta.headshot].forEach((u) => {
+    if (u) getGoalFaceImage(u, triggerRedraw);
+  });
+
+  const totalMs = 4900;
   const startTime = performance.now();
 
   const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
   const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
   function drawPitch(netRipple = 0) {
-    // Rich stadium turf stripes
     const grad = ctx.createLinearGradient(0, 0, 0, H);
     grad.addColorStop(0, "#10321b");
     grad.addColorStop(1, "#0b2413");
@@ -6002,19 +6287,13 @@ function startGoalCanvasReplay(goal) {
 
     ctx.strokeStyle = "rgba(232, 250, 232, 0.55)";
     ctx.lineWidth = 2;
-    // Outer pitch
     ctx.strokeRect(40, 28, goalLineX - 40, 324);
-    // Penalty area
     const boxLeft = mapX(83);
     const boxTop = mapY(20);
-    const boxH = mapY(80) - boxTop;
-    ctx.strokeRect(boxLeft, boxTop, goalLineX - boxLeft, boxH);
-    // 6-yard box
+    ctx.strokeRect(boxLeft, boxTop, goalLineX - boxLeft, mapY(80) - boxTop);
     const sixLeft = mapX(94);
     const sixTop = mapY(34);
-    const sixH = mapY(66) - sixTop;
-    ctx.strokeRect(sixLeft, sixTop, goalLineX - sixLeft, sixH);
-    // Penalty spot & arc
+    ctx.strokeRect(sixLeft, sixTop, goalLineX - sixLeft, mapY(66) - sixTop);
     const penX = mapX(88.5);
     ctx.fillStyle = "rgba(232, 250, 232, 0.7)";
     ctx.beginPath();
@@ -6024,7 +6303,6 @@ function startGoalCanvasReplay(goal) {
     ctx.arc(penX, goalMidY, 54, Math.PI * 0.69, Math.PI * 1.31);
     ctx.stroke();
 
-    // Goal net mesh with ripple effect when ball hits
     const backX = goalLineX + netDepth + netRipple;
     ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
     ctx.beginPath();
@@ -6050,7 +6328,6 @@ function startGoalCanvasReplay(goal) {
       ctx.stroke();
     }
 
-    // Crisp goal posts
     ctx.strokeStyle = "#f8fff8";
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -6061,23 +6338,49 @@ function startGoalCanvasReplay(goal) {
     ctx.stroke();
   }
 
-  function drawPlayerDot(x, y, fill, ring, label) {
-    ctx.fillStyle = "rgba(0,0,0,0.35)";
+  function drawPlayerFaceNode(x, y, radius, { name, id, headshotUrl, ringColor, jerseyColor, label, labelAbove = true }) {
+    // Shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
     ctx.beginPath();
-    ctx.ellipse(x, y + 7, 10, 4, 0, 0, Math.PI * 2);
+    ctx.ellipse(x, y + radius * 0.85, radius * 0.85, radius * 0.34, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = ring;
-    ctx.lineWidth = 2.5;
+
+    // Clipped circular face interior (real photo if loaded, else illustrated portrait)
+    const img = getGoalFaceImage(headshotUrl);
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(x, y, 10, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(x, y, radius - 2, 0, Math.PI * 2);
+    ctx.clip();
+    if (img) {
+      ctx.fillStyle = "#18231b";
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      ctx.drawImage(img, x - radius, y - radius * 1.02, radius * 2, radius * 2.15);
+    } else {
+      drawIllustratedFaceOnCanvas(ctx, x, y, radius - 1.5, name, id, jerseyColor);
+    }
+    ctx.restore();
+
+    // Crisp outer ring
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
     ctx.stroke();
+
     if (label) {
+      ctx.font = "700 10px 'DM Sans', sans-serif";
+      const tw = ctx.measureText(label).width;
+      const pw = tw + 10;
+      const ph = 15;
+      const py = labelAbove ? Math.max(4, y - radius - 19) : Math.min(H - ph - 4, y + radius + 4);
+      const px = Math.max(4, Math.min(W - pw - 4, x - pw / 2));
+      ctx.fillStyle = "rgba(8, 13, 10, 0.85)";
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, 4);
+      ctx.fill();
       ctx.fillStyle = "#f4fbf4";
-      ctx.font = "600 11px 'DM Sans', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(label, x, y - 16);
+      ctx.fillText(label, px + pw / 2, py + 11);
     }
   }
 
@@ -6098,30 +6401,58 @@ function startGoalCanvasReplay(goal) {
 
   function frame(now) {
     const elapsed = Math.min(totalMs, now - startTime);
-    const buildT = Math.min(1, elapsed / 1100);
-    const shotT = Math.max(0, Math.min(1, (elapsed - 1100) / 950));
-    const celebT = Math.max(0, Math.min(1, (elapsed - 2050) / 900));
+    const buildT = Math.min(1, elapsed / 1150);
+    const shotT = Math.max(0, Math.min(1, (elapsed - 1150) / 950));
+    const celebT = Math.max(0, Math.min(1, (elapsed - 2100) / 900));
 
     const ripple = celebT > 0 ? Math.sin(celebT * Math.PI * 5) * (1 - celebT) * 14 : 0;
     drawPitch(ripple);
 
+    // Pulsing red "Opponent Mistake / Open Gap" zone around shot origin
+    if (elapsed > 200) {
+      const pulse = 0.55 + Math.sin(now / 180) * 0.28;
+      const zoneR = 32 + Math.sin(now / 220) * 4;
+      ctx.save();
+      ctx.fillStyle = `rgba(242, 118, 112, ${0.12 + pulse * 0.08})`;
+      ctx.strokeStyle = `rgba(242, 118, 112, ${0.55 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(pShotX, pShotY, zoneR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const lbl = tactics.mistakeLabel;
+      ctx.font = "700 9.5px 'DM Mono', monospace";
+      const lw = ctx.measureText(lbl).width + 10;
+      const lx = Math.max(8, Math.min(W - lw - 8, pShotX - lw / 2));
+      const ly = Math.min(H - 22, pShotY + zoneR + 6);
+      ctx.fillStyle = "rgba(120, 26, 22, 0.9)";
+      ctx.beginPath();
+      ctx.roundRect(lx, ly, lw, 15, 4);
+      ctx.fill();
+      ctx.fillStyle = "#ffe0de";
+      ctx.textAlign = "center";
+      ctx.fillText(lbl, lx + lw / 2, ly + 11);
+      ctx.restore();
+    }
+
     // Subtle broadcast pill top-left
-    ctx.fillStyle = "rgba(10, 16, 12, 0.78)";
+    ctx.fillStyle = "rgba(10, 16, 12, 0.82)";
     ctx.beginPath();
-    ctx.roundRect(14, 12, 185, 26, 6);
+    ctx.roundRect(14, 12, 200, 26, 6);
     ctx.fill();
     ctx.fillStyle = "#8be28a";
-    ctx.font = "700 11px 'DM Mono', monospace";
+    ctx.font = "700 10.5px 'DM Mono', monospace";
     ctx.textAlign = "left";
-    ctx.fillText(`90+MIN · ${goal.clock} · ${goal.isHeader ? "HEADER" : goal.isVolley ? "VOLLEY" : goal.isPenalty ? "PENALTY" : "GOAL"}`, 23, 29);
+    ctx.fillText(`90+MIN · ${goal.clock} · ${goal.isHeader ? "HEADER" : goal.isVolley ? "VOLLEY" : goal.isPenalty ? "PENALTY" : "GOAL"}`, 22, 29);
 
-    // Ball & player positions
     const shotE = easeOutCubic(shotT);
     const buildE = easeInOut(buildT);
 
-    // Draw trajectory trail
-    if (elapsed > 200) {
-      ctx.strokeStyle = "rgba(139, 226, 138, 0.48)";
+    // Trajectory trail
+    if (elapsed > 180) {
+      ctx.strokeStyle = "rgba(139, 226, 138, 0.55)";
       ctx.setLineDash([5, 5]);
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -6137,7 +6468,7 @@ function startGoalCanvasReplay(goal) {
       const bx = (1 - shotE) * (1 - shotE) * pShotX + 2 * (1 - shotE) * shotE * ctrlX + shotE * shotE * (goalLineX + 12);
       const by = (1 - shotE) * (1 - shotE) * pShotY + 2 * (1 - shotE) * shotE * ctrlY + shotE * shotE * netTargetY;
 
-      ctx.strokeStyle = "rgba(255, 232, 120, 0.85)";
+      ctx.strokeStyle = "rgba(255, 232, 120, 0.88)";
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(pShotX, pShotY);
@@ -6145,25 +6476,80 @@ function startGoalCanvasReplay(goal) {
       ctx.stroke();
     }
 
-    // Goalkeeper dives slightly late / opposite or toward net
+    // 2 Opposing defenders reacting slightly too late (visually showing the defensive mistake)
+    const def1StartX = Math.max(70, pShotX - 58);
+    const def1StartY = Math.max(52, Math.min(H - 52, pShotY + (pShotY < goalMidY ? -42 : 42)));
+    const def1X = def1StartX + easeOutCubic(Math.min(1, elapsed / 2100)) * 28;
+    const def1Y = def1StartY + easeOutCubic(Math.min(1, elapsed / 2100)) * (pShotY < goalMidY ? 18 : -18);
+
+    const def2StartX = Math.min(goalLineX - 42, pShotX + 36);
+    const def2StartY = Math.max(52, Math.min(H - 52, pShotY + (pShotY < goalMidY ? 68 : -68)));
+    const def2X = def2StartX - easeOutCubic(shotT) * 18;
+    const def2Y = def2StartY + easeOutCubic(shotT) * (pShotY < goalMidY ? -22 : 22);
+
+    drawPlayerFaceNode(def1X, def1Y, 15, {
+      name: def1Meta.name,
+      id: def1Meta.id,
+      headshotUrl: def1Meta.headshot,
+      ringColor: "#f27670",
+      jerseyColor: goal.defKitColor,
+      label: def1Meta.name.split(/\s+/).slice(-1)[0],
+      labelAbove: false
+    });
+    drawPlayerFaceNode(def2X, def2Y, 15, {
+      name: def2Meta.name,
+      id: def2Meta.id,
+      headshotUrl: def2Meta.headshot,
+      ringColor: "#f27670",
+      jerseyColor: goal.defKitColor,
+      label: def2Meta.name.split(/\s+/).slice(-1)[0],
+      labelAbove: pShotY >= goalMidY
+    });
+
+    // Goalkeeper dives slightly late
     const diveSide = netTargetY > goalMidY ? 1 : -1;
     const gkY = goalMidY + easeOutCubic(shotT) * diveSide * 26;
-    const gkX = goalLineX - 8;
-    drawPlayerDot(gkX, gkY, "#f6c85f", "#1e1a0c", "GK");
+    const gkX = goalLineX - 10;
+    drawPlayerFaceNode(gkX, gkY, 16, {
+      name: gkMeta.name,
+      id: gkMeta.id,
+      headshotUrl: gkMeta.headshot,
+      ringColor: "#f6c85f",
+      jerseyColor: "#d97706",
+      label: "GK",
+      labelAbove: true
+    });
 
-    // Scorer & assister
-    const scorerX = goal.assister ? pShotX - 18 + buildE * 18 : pStartX + buildE * (pShotX - pStartX);
-    const scorerY = goal.assister ? pShotY + (goal.curveDir * 6) * (1 - buildE) : pStartY + buildE * (pShotY - pStartY);
+    // Assister & Scorer faces
     if (goal.assister) {
-      drawPlayerDot(pStartX, pStartY, "#5db7ff", "#0e2233", goal.assister.split(/\s+/).slice(-1)[0]);
+      drawPlayerFaceNode(pStartX, pStartY, 16, {
+        name: goal.assister,
+        id: goal.assisterId,
+        headshotUrl: goal.assisterHeadshot,
+        ringColor: "#5db7ff",
+        jerseyColor: goal.attKitColor,
+        label: goal.assister.split(/\s+/).slice(-1)[0],
+        labelAbove: true
+      });
     }
-    drawPlayerDot(scorerX, scorerY, "#8be28a", "#0f2912", goal.scorer.split(/\s+/).slice(-1)[0]);
 
-    // Ball position & loft arc
+    const scorerX = goal.assister ? pShotX - 20 + buildE * 20 : pStartX + buildE * (pShotX - pStartX);
+    const scorerY = goal.assister ? pShotY + (coords.curveDir * 6) * (1 - buildE) : pStartY + buildE * (pShotY - pStartY);
+    drawPlayerFaceNode(scorerX, scorerY, 18, {
+      name: goal.scorer,
+      id: goal.scorerId,
+      headshotUrl: goal.scorerHeadshot,
+      ringColor: "#8be28a",
+      jerseyColor: goal.attKitColor,
+      label: goal.scorer.split(/\s+/).slice(-1)[0],
+      labelAbove: true
+    });
+
+    // Ball
     if (shotT === 0) {
       const bx = pStartX + buildE * (pShotX - pStartX);
       const by = pStartY + buildE * (pShotY - pStartY);
-      drawBall(bx, by, 0);
+      drawBall(bx + 12, by + 6, 0);
     } else {
       const ctrlX = (pShotX + goalLineX) / 2;
       const ctrlY = (pShotY + netTargetY) / 2 + coords.curveDir * (goal.isPenalty ? 4 : 20);
@@ -6172,12 +6558,11 @@ function startGoalCanvasReplay(goal) {
       const lift = Math.sin(shotT * Math.PI) * (goal.isHeader || goal.isVolley ? 26 : 16);
       drawBall(bx, by, lift);
 
-      // Strike flash burst
       if (shotT < 0.25) {
         ctx.strokeStyle = `rgba(255, 240, 150, ${1 - shotT * 4})`;
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(pShotX, pShotY, 12 + shotT * 80, 0, Math.PI * 2);
+        ctx.arc(pShotX, pShotY, 16 + shotT * 80, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
@@ -6188,10 +6573,10 @@ function startGoalCanvasReplay(goal) {
       ctx.save();
       ctx.globalAlpha = alpha;
       const bw = 380;
-      const bh = 66;
+      const bh = 62;
       const bx = (W - bw) / 2;
-      const by = 18;
-      ctx.fillStyle = "rgba(14, 34, 18, 0.94)";
+      const by = 14;
+      ctx.fillStyle = "rgba(12, 30, 16, 0.94)";
       ctx.strokeStyle = "#8be28a";
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -6199,12 +6584,12 @@ function startGoalCanvasReplay(goal) {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#8be28a";
-      ctx.font = "700 22px 'Space Grotesk', sans-serif";
+      ctx.font = "700 20px 'Space Grotesk', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(`⚽ GOAL! ${goal.clock}`, W / 2, by + 30);
+      ctx.fillText(`⚽ GOAL! ${goal.clock}`, W / 2, by + 27);
       ctx.fillStyle = "#eef9ee";
-      ctx.font = "600 13px 'DM Sans', sans-serif";
-      ctx.fillText(`${goal.scorer} · ${goal.teamName}`, W / 2, by + 51);
+      ctx.font = "600 12.5px 'DM Sans', sans-serif";
+      ctx.fillText(`${goal.scorer} · ${goal.teamName}`, W / 2, by + 48);
       ctx.restore();
     }
 
@@ -6354,8 +6739,43 @@ function renderGoalVideoDialogContent(goal, mode) {
       </div>`;
     }
   } else {
+    const tactics = analyzeGoalTactics(goal);
+    const castItems = [
+      { role: "Scorer", name: goal.scorer, id: goal.scorerId, headshot: goal.scorerHeadshot, jerseyColor: goal.attKitColor, ring: "#8be28a" },
+      goal.assister ? { role: "Assist", name: goal.assister, id: goal.assisterId, headshot: goal.assisterHeadshot, jerseyColor: goal.attKitColor, ring: "#5db7ff" } : null,
+      goal.gk ? { role: "Keeper", name: goal.gk.name, id: goal.gk.id, headshot: goal.gk.headshot, jerseyColor: "#d97706", ring: "#f6c85f" } : null
+    ].filter(Boolean);
+
+    const castHtml = `<div class="goal-cast-strip">
+      ${castItems.map((c) => {
+        const illus = buildIllustratedFaceDataUrl(c.name, c.id, c.jerseyColor);
+        return `<div class="goal-cast-chip" style="--cast-ring:${c.ring}">
+          <span class="goal-cast-avatar">
+            <img class="goal-cast-img" src="${escapeHtml(c.headshot || illus)}" data-illus-fallback="${escapeHtml(illus)}" alt="${escapeHtml(c.name)}" referrerpolicy="no-referrer">
+          </span>
+          <span class="goal-cast-copy">
+            <small>${escapeHtml(c.role)}</small>
+            <strong>${escapeHtml(c.name)}</strong>
+          </span>
+        </div>`;
+      }).join("")}
+    </div>`;
+
     playerHtml = `<div class="goal-canvas-wrap">
-      <canvas id="goal-replay-canvas" width="640" height="380" aria-label="Animated 2D goal replay"></canvas>
+      <canvas id="goal-replay-canvas" width="640" height="380" aria-label="Animated 2D goal replay with player faces"></canvas>
+      ${castHtml}
+      <div class="goal-tactics-panel">
+        <div class="goal-tactics-grid">
+          <div class="goal-tactic-card goal-tactic-card--how">
+            <h4>⚽ How They Scored</h4>
+            <p>${escapeHtml(tactics.howScored)}</p>
+          </div>
+          <div class="goal-tactic-card goal-tactic-card--mistake">
+            <h4>🚨 Opponent Mistake (${escapeHtml(goal.concedingTeam || "Defense")})</h4>
+            <p>${escapeHtml(tactics.opponentMistake)}</p>
+          </div>
+        </div>
+      </div>
       <p class="goal-player-note">Simulated 2D replay using real shot &amp; net coordinates from official match tracking.</p>
     </div>`;
   }

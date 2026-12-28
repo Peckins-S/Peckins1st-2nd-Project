@@ -301,6 +301,10 @@ const state = {
   goalVideoLookupRequest: 0,
   activeGoalAlternateIndex: 0,
   faceImageCache: new Map(),
+  realFaceCache: new Map(),
+  realFacePending: new Set(),
+  playerCareerValueCache: new Map(),
+  activePlayerValueHistory: null,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -432,7 +436,7 @@ document.addEventListener("error", (event) => {
     if (card) card.hidden = true;
     return;
   }
-  if (image.classList.contains("goal-cast-img") || image.classList.contains("injury-avatar")) {
+  if (image.classList.contains("goal-cast-img") || image.classList.contains("injury-avatar") || image.classList.contains("stats-face-img")) {
     const fb = image.dataset.illusFallback;
     if (fb && image.dataset.illusApplied !== "1" && image.src !== fb) {
       image.dataset.illusApplied = "1";
@@ -440,8 +444,19 @@ document.addEventListener("error", (event) => {
     }
     return;
   }
-  if (image.classList.contains("global-search-avatar-img")
-    || image.classList.contains("player-dialog-headshot-img")) {
+  if (image.classList.contains("player-dialog-headshot-img")) {
+    const fb = image.dataset.illusFallback;
+    if (fb && image.dataset.illusApplied !== "1" && image.src !== fb) {
+      image.dataset.illusApplied = "1";
+      image.src = fb;
+      return;
+    }
+    image.hidden = true;
+    const fallback = image.nextElementSibling;
+    if (fallback) fallback.hidden = false;
+    return;
+  }
+  if (image.classList.contains("global-search-avatar-img")) {
     image.hidden = true;
     const fallback = image.nextElementSibling;
     if (fallback) fallback.hidden = false;
@@ -1230,15 +1245,23 @@ function mapLeagueStatCategory(category) {
   return {
     id: category.name || category.abbreviation || category.displayName,
     name: (category.displayName || category.name || "Player statistics").replace(/\s+leaders$/i, ""),
-    leaders: (category.leaders || []).map((leader) => ({
-      name: leader.athlete && (leader.athlete.displayName || leader.athlete.fullName) || "Player",
-      team: leader.athlete && leader.athlete.team && leader.athlete.team.displayName || "",
-      teamId: leader.athlete && leader.athlete.team && leader.athlete.team.id || "",
-      teamLogos: leader.athlete && leader.athlete.team && leader.athlete.team.logos || [],
-      teamLogo: leader.athlete && leader.athlete.team && leader.athlete.team.logo || "",
-      value: leader.value ?? leader.displayValue ?? "—",
-      detail: leader.displayValue || ""
-    }))
+    leaders: (category.leaders || []).map((leader) => {
+      const ath = leader.athlete || {};
+      const athId = String(ath.id || "");
+      const espnHs = safeEspnUrl(ath.headshot && ath.headshot.href, ["espncdn.com", "akamaized.net"])
+        || (/^\d+$/.test(athId) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${athId}.png` : "");
+      return {
+        athleteId: athId,
+        headshot: espnHs,
+        name: ath.displayName || ath.fullName || "Player",
+        team: ath.team && ath.team.displayName || "",
+        teamId: ath.team && ath.team.id || "",
+        teamLogos: ath.team && ath.team.logos || [],
+        teamLogo: ath.team && ath.team.logo || "",
+        value: leader.value ?? leader.displayValue ?? "—",
+        detail: leader.displayValue || ""
+      };
+    })
   };
 }
 
@@ -2528,16 +2551,31 @@ function renderPlayerDetails(player, match) {
         <p class="ai-summary">AI match analysis is hidden while Spoiler Shield is ON so the match outcome isn’t spoiled.</p>
       </div>`
     : `<div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({ title: "AI Player Scout", loading: true })}</div>`;
+  const dialogHeroFaceHtml = renderPlayerFaceAvatar({
+    name: player.name,
+    id: player.id || player.name,
+    team: player.team || "",
+    headshot: player.headshot || (/^\d+$/.test(String(player.id || "")) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${player.id}.png` : ""),
+    teamColor: "#22c55e",
+    sizeClass: "stats-face-wrap--lg",
+    extraClass: "player-dialog-face-img"
+  });
   state.playerDialogBody.innerHTML = `
-    <p class="player-detail-kicker">${escapeHtml(match.league.name)} · Match stats &amp; rating</p>
-    <div class="player-dialog-title-row">
-      <h2 id="player-dialog-title">${escapeHtml(player.name)}</h2>
-      ${ratingVal !== null ? `<span class="player-dialog-rating ${ratingTier.cls}">${ratingVal.toFixed(1)}</span>` : ""}
+    <div class="player-dialog-hero player-dialog-hero--compact">
+      ${dialogHeroFaceHtml}
+      <div class="player-dialog-hero-copy">
+        <p class="player-detail-kicker">${escapeHtml(match.league.name)} · Match stats &amp; rating</p>
+        <div class="player-dialog-title-row">
+          <h2 id="player-dialog-title">${escapeHtml(player.name)}</h2>
+          ${ratingVal !== null ? `<span class="player-dialog-rating ${ratingTier.cls}">${ratingVal.toFixed(1)}</span>` : ""}
+        </div>
+        <p class="player-detail-team">${escapeHtml(player.team || "Team unavailable")}</p>
+      </div>
     </div>
-    <p class="player-detail-team">${escapeHtml(player.team || "Team unavailable")}</p>
     <div class="player-detail-meta">${details.map((item) => `
       <div><span>${escapeHtml(item.name)}</span><strong>${escapeHtml(item.value)}</strong></div>
     `).join("")}</div>
+    <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(null, true)}</div>
     ${aiInitialHtml}
     <h3>Match performance</h3>
     ${stats}
@@ -2545,6 +2583,7 @@ function renderPlayerDetails(player, match) {
     ${fotmobUrl ? `<a class="player-fotmob-link" href="${fotmobUrl}" target="_blank" rel="noopener noreferrer">Browse ${escapeHtml(match.league.name)} player stats on FotMob ↗</a>` : ""}
   `;
   if (!state.playerDialog.open) state.playerDialog.showModal();
+  loadPlayerTransferValueSlot(aiSlotReqId, player.name, player.team || "");
   if (!isMasked) {
     const matchPayload = buildPlayerAiPayloadFromMatch(player, match, ratingVal);
     const cacheKey = `player:match:${match.id}:${player.id || player.name}`;
@@ -3102,6 +3141,7 @@ function renderLeagueStats() {
     return 3;
   };
 
+  const leadersToHydrate = [];
   elements.leagueStatsContent.innerHTML = successful.map((league) => {
     const data = state.leagueStats.get(league.id);
     const categories = [...data.categories].sort((a, b) => categoryOrder(a) - categoryOrder(b));
@@ -3112,12 +3152,32 @@ function renderLeagueStats() {
         .slice(0, 5);
       return `<section class="leader-card">
         <h4>${escapeHtml(category.name)}</h4>
-        <ol>${rows.map((leader, index) => `
+        <ol>${rows.map((leader, index) => {
+          leadersToHydrate.push({ name: leader.name, team: leader.team || "" });
+          const mvKey = realFaceKey(leader.name, leader.team || "");
+          const cachedInfo = getCachedRealFaceEntry(leader.name, leader.team || "");
+          const mvText = cachedInfo && cachedInfo.marketValue ? cachedInfo.marketValue : "";
+          const faceHtml = renderPlayerFaceAvatar({
+            name: leader.name,
+            id: leader.athleteId || leader.name,
+            team: leader.team || "",
+            headshot: leader.headshot || "",
+            teamColor: "#22c55e",
+            sizeClass: "stats-face-wrap--sm"
+          });
+          return `
           <li><span class="leader-rank">${index + 1}</span>
-            <span class="leader-player"><strong>${escapeHtml(leader.name)}</strong><small>${clubBadge(leader, "club-badge--leader")}<span>${escapeHtml(leader.team || "Club unavailable")}</span></small></span>
+            <button class="leader-row-btn" type="button" data-stats-player-name="${escapeHtml(leader.name)}" data-stats-player-id="${escapeHtml(leader.athleteId || "")}" data-stats-player-team="${escapeHtml(leader.team || "")}" data-stats-team-id="${escapeHtml(leader.teamId || "")}" data-stats-league-id="${escapeHtml(league.apiSlug || league.id || "")}" data-stats-headshot="${escapeHtml(leader.headshot || "")}">
+              ${faceHtml}
+              <span class="leader-player">
+                <strong>${escapeHtml(leader.name)}</strong>
+                <small>${clubBadge(leader, "club-badge--leader")}<span>${escapeHtml(leader.team || "Club unavailable")}</span><span class="leader-mv-pill" data-mv-key="${escapeHtml(mvKey)}"${mvText ? "" : " hidden"}>${escapeHtml(mvText)}</span></small>
+              </span>
+            </button>
             <strong class="leader-value">${escapeHtml(leader.value)}</strong>
           </li>
-        `).join("")}</ol>
+        `;
+        }).join("")}</ol>
       </section>`;
     });
     if (!hasCleanSheets) {
@@ -3133,6 +3193,9 @@ function renderLeagueStats() {
   }).join("") + selected.filter((league) => !state.leagueStats.get(league.id).categories.length)
     .map((league) => `<div class="empty-state"><strong>${escapeHtml(league.name)} stats unavailable</strong>${escapeHtml(state.leagueStats.get(league.id).error)}</div>`)
     .join("");
+  if (leadersToHydrate.length) {
+    requestRealPlayerFaces(leadersToHydrate.slice(0, 40));
+  }
 }
 
 function getLineupsPageCandidates() {
@@ -3712,16 +3775,32 @@ function openRosterPlayerDialog(athleteId, entry, detail) {
   const aiSlotReqId = state.playerProfileRequest;
   const aiCacheKey = `player:roster:${detail.teamId}:${p.id}`;
   const existingAi = state.aiCache.get(aiCacheKey) || null;
+  const rosterColor = sanitizeKitHex(entry.team && entry.team.color, "#22c55e");
+  const rosterHeroFace = renderPlayerFaceAvatar({
+    name: p.name,
+    id: p.id,
+    team: detail.teamName,
+    headshot: /^\d+$/.test(String(p.id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${p.id}.png` : "",
+    teamColor: rosterColor,
+    sizeClass: "stats-face-wrap--lg",
+    extraClass: "player-dialog-face-img"
+  });
   state.playerDialogBody.innerHTML = `
-    <p class="player-detail-kicker">${escapeHtml(detail.leagueName)} · Season profile</p>
-    <div class="player-dialog-title-row">
-      <h2 id="player-dialog-title">${escapeHtml(p.name)}</h2>
-      ${p.jersey ? `<span class="player-dialog-rating rating-badge--none">#${escapeHtml(p.jersey)}</span>` : ""}
+    <div class="player-dialog-hero player-dialog-hero--compact">
+      ${rosterHeroFace}
+      <div class="player-dialog-hero-copy">
+        <p class="player-detail-kicker">${escapeHtml(detail.leagueName)} · Season profile</p>
+        <div class="player-dialog-title-row">
+          <h2 id="player-dialog-title">${escapeHtml(p.name)}</h2>
+          ${p.jersey ? `<span class="player-dialog-rating rating-badge--none">#${escapeHtml(p.jersey)}</span>` : ""}
+        </div>
+        <p class="player-detail-team">${p.flagUrl ? `<img class="squad-flag" src="${escapeHtml(p.flagUrl)}" alt="${escapeHtml(p.citizenship)}" loading="lazy"> ` : ""}${escapeHtml(detail.teamName)}</p>
+      </div>
     </div>
-    <p class="player-detail-team">${p.flagUrl ? `<img class="squad-flag" src="${escapeHtml(p.flagUrl)}" alt="${escapeHtml(p.citizenship)}" loading="lazy"> ` : ""}${escapeHtml(detail.teamName)}</p>
     <div class="player-detail-meta">${meta.map((item) => `
       <div><span>${escapeHtml(item.name)}</span><strong>${escapeHtml(item.value)}</strong></div>
     `).join("")}</div>
+    <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(null, true)}</div>
     <div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({ title: "AI Player Scout", briefing: existingAi, loading: !existingAi, refreshAttr: `data-ai-refresh-player="${escapeHtml(aiCacheKey)}"` })}</div>
     <h3>Season statistics</h3>
     <div class="player-detail-stats">${seasonStats.map((stat) => `
@@ -3730,6 +3809,7 @@ function openRosterPlayerDialog(athleteId, entry, detail) {
     <p class="player-detail-source">Current season league statistics.</p>
   `;
   if (!state.playerDialog.open) state.playerDialog.showModal();
+  loadPlayerTransferValueSlot(aiSlotReqId, p.name, detail.teamName);
   const rosterPayload = buildPlayerAiPayloadFromRoster(p, detail);
   loadPlayerAiSlot(aiSlotReqId, aiCacheKey, rosterPayload);
 }
@@ -3932,7 +4012,17 @@ function renderTeamOverview(detail, entry, athletes) {
           <div class="team-performers-grid">
             ${performers.map((item) => `
               <button class="team-performer-card" type="button" data-roster-player="${escapeHtml(item.player.id)}">
-                <span class="team-performer-label">${escapeHtml(item.label)}</span>
+                <div class="team-performer-top">
+                  ${renderPlayerFaceAvatar({
+                    name: item.player.name,
+                    id: item.player.id,
+                    team: detail.teamName,
+                    headshot: /^\d+$/.test(String(item.player.id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${item.player.id}.png` : "",
+                    teamColor,
+                    sizeClass: "stats-face-wrap--md"
+                  })}
+                  <span class="team-performer-label">${escapeHtml(item.label)}</span>
+                </div>
                 <strong>${escapeHtml(item.player.name)}</strong>
                 <span class="team-performer-meta">${escapeHtml(item.player.position)}</span>
                 <span class="team-performer-value">${escapeHtml(item.metric)}</span>
@@ -4124,10 +4214,22 @@ function renderTeamSquadTab(detail, athletes) {
                     <tr>
                       <td class="lineup-number">${escapeHtml(p.jersey || "—")}</td>
                       <td>
-                        <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}">
-                          <strong>${escapeHtml(p.name)}</strong><span aria-hidden="true"> ↗</span>
-                        </button>
-                        <small class="squad-pos-sub">${escapeHtml(p.position)}</small>
+                        <div class="squad-player-cell">
+                          ${renderPlayerFaceAvatar({
+                            name: p.name,
+                            id: p.id,
+                            team: detail.teamName,
+                            headshot: /^\d+$/.test(String(p.id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${p.id}.png` : "",
+                            teamColor: "#22c55e",
+                            sizeClass: "stats-face-wrap--sm"
+                          })}
+                          <div class="squad-player-copy">
+                            <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}">
+                              <strong>${escapeHtml(p.name)}</strong><span aria-hidden="true"> ↗</span>
+                            </button>
+                            <small class="squad-pos-sub">${escapeHtml(p.position)}</small>
+                          </div>
+                        </div>
                       </td>
                       <td><span class="squad-nat">${p.flagUrl ? `<img class="squad-flag" src="${escapeHtml(p.flagUrl)}" alt="${escapeHtml(p.citizenship)}" loading="lazy">` : ""}${escapeHtml(p.citizenship || "—")}</span></td>
                       <td>${escapeHtml(p.age ?? "—")}</td>
@@ -4181,6 +4283,14 @@ function renderTeamPlayerStatsTab(detail, athletes) {
               ${rows.length ? `<ol>${rows.map((p, idx) => `
                 <li>
                   <span class="leader-rank">${idx + 1}</span>
+                  ${renderPlayerFaceAvatar({
+                    name: p.name,
+                    id: p.id,
+                    team: detail.teamName,
+                    headshot: /^\d+$/.test(String(p.id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${p.id}.png` : "",
+                    teamColor: "#22c55e",
+                    sizeClass: "stats-face-wrap--xs"
+                  })}
                   <span class="leader-player">
                     <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong></button>
                     <small>${escapeHtml(p.position)}</small>
@@ -4216,7 +4326,19 @@ function renderTeamPlayerStatsTab(detail, athletes) {
             <tbody>
               ${sorted.map((p) => `
                 <tr>
-                  <td><button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong></button></td>
+                  <td>
+                    <div class="squad-player-cell">
+                      ${renderPlayerFaceAvatar({
+                        name: p.name,
+                        id: p.id,
+                        team: detail.teamName,
+                        headshot: /^\d+$/.test(String(p.id)) ? `https://a.espncdn.com/i/headshots/soccer/players/full/${p.id}.png` : "",
+                        teamColor: "#22c55e",
+                        sizeClass: "stats-face-wrap--xs"
+                      })}
+                      <button class="player-name-button" type="button" data-roster-player="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong></button>
+                    </div>
+                  </td>
                   <td>${escapeHtml(p.positionAbbr || p.position)}</td>
                   <td>${p.appearances}</td>
                   <td><strong>${p.goals}</strong></td>
@@ -4628,17 +4750,374 @@ function getRumourTagClass(category) {
   return "is-rumour";
 }
 
-function renderInjuredPlayerAvatar(playerName, matchedAthlete, teamColor, extraClass = "") {
-  const idSeed = matchedAthlete ? matchedAthlete.id : playerName;
-  const illus = buildIllustratedFaceDataUrl(playerName, idSeed, teamColor);
-  const headshotUrl = matchedAthlete && /^\d+$/.test(String(matchedAthlete.id))
-    ? `https://a.espncdn.com/i/headshots/soccer/players/full/${matchedAthlete.id}.png`
-    : "";
+function realFaceKey(name, team = "") {
+  return `${normalizeIntelName(name)}|${normalizeIntelName(team || "")}`;
+}
+
+function getCachedRealFaceEntry(name, team = "") {
+  if (!name) return null;
+  const exact = state.realFaceCache.get(realFaceKey(name, team));
+  if (exact !== undefined) return exact;
+  const nameOnly = state.realFaceCache.get(`${normalizeIntelName(name)}|`);
+  if (nameOnly !== undefined) return nameOnly;
+  return undefined;
+}
+
+function getCachedRealFace(name, team = "") {
+  const entry = getCachedRealFaceEntry(name, team);
+  return entry && entry.portraitUrl ? entry.portraitUrl : "";
+}
+
+function renderPlayerFaceAvatar({ name, id, team = "", headshot = "", teamColor = "#22c55e", sizeClass = "", extraClass = "" }) {
+  const illus = buildIllustratedFaceDataUrl(name, id || name, teamColor);
+  const realFace = getCachedRealFace(name, team);
+  const bestSrc = realFace || headshot || illus;
+  const fKey = realFaceKey(name, team);
   return `
-    <span class="injury-avatar-wrap${extraClass ? ` ${extraClass}-wrap` : ""}">
-      <img class="injury-avatar${extraClass ? ` ${extraClass}` : ""}" src="${escapeHtml(headshotUrl || illus)}" data-illus-fallback="${escapeHtml(illus)}" alt="${escapeHtml(playerName)}" loading="lazy" referrerpolicy="no-referrer">
+    <span class="stats-face-wrap${sizeClass ? ` ${sizeClass}` : ""}">
+      <img class="stats-face-img${extraClass ? ` ${extraClass}` : ""}" src="${escapeHtml(bestSrc)}" data-illus-fallback="${escapeHtml(illus)}" data-face-key="${escapeHtml(fKey)}" alt="${escapeHtml(name)}" loading="lazy" referrerpolicy="no-referrer">
     </span>
   `;
+}
+
+function applyResolvedFacesToDom(resolvedMap) {
+  if (!resolvedMap || typeof resolvedMap !== "object") return;
+  document.querySelectorAll("img[data-face-key]").forEach((img) => {
+    const k = img.dataset.faceKey;
+    const entry = resolvedMap[k];
+    if (entry && entry.portraitUrl && img.src !== entry.portraitUrl) {
+      img.dataset.illusApplied = "";
+      img.hidden = false;
+      img.src = entry.portraitUrl;
+      const sib = img.nextElementSibling;
+      if (sib && sib.classList && sib.classList.contains("player-dialog-headshot-fallback")) sib.hidden = true;
+    }
+  });
+  document.querySelectorAll("[data-mv-key]").forEach((el) => {
+    const k = el.dataset.mvKey;
+    const entry = resolvedMap[k];
+    if (entry && entry.marketValue) {
+      el.textContent = entry.marketValue;
+      el.hidden = false;
+    }
+  });
+}
+
+async function requestRealPlayerFaces(players, onLoaded) {
+  if (!Array.isArray(players) || !players.length) return;
+  const skipNames = new Set(["", "player", "defender", "goalkeeper", "keeper", "unknown"]);
+  const pendingBatch = [];
+  const seen = new Set();
+
+  for (const p of players) {
+    const name = String((p && p.name) || "").trim();
+    const team = String((p && p.team) || "").trim();
+    if (!name || name.length < 2 || skipNames.has(name.toLowerCase())) continue;
+    const key = realFaceKey(name, team);
+    if (seen.has(key) || state.realFaceCache.has(key) || state.realFacePending.has(key)) continue;
+    seen.add(key);
+    pendingBatch.push({ key, name, team });
+  }
+
+  if (!pendingBatch.length) {
+    if (typeof onLoaded === "function") onLoaded(Object.fromEntries(state.realFaceCache));
+    return;
+  }
+
+  pendingBatch.forEach((item) => state.realFacePending.add(item.key));
+
+  const mergedResolved = {};
+  const chunkSize = 20;
+  try {
+    for (let i = 0; i < pendingBatch.length; i += chunkSize) {
+      const chunk = pendingBatch.slice(i, i + chunkSize);
+      const resp = await fetch("/api/player-intel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "faces",
+          players: chunk.map((c) => ({ name: c.name, team: c.team }))
+        })
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const results = (data && data.results) || {};
+      for (const item of chunk) {
+        // Match API normalized key (same logic as server)
+        const apiKey = item.key;
+        const info = results[apiKey] || null;
+        state.realFaceCache.set(apiKey, info);
+        if (info && info.portraitUrl) {
+          const nameOnlyKey = `${normalizeIntelName(item.name)}|`;
+          if (!state.realFaceCache.has(nameOnlyKey)) {
+            state.realFaceCache.set(nameOnlyKey, info);
+          }
+          mergedResolved[apiKey] = info;
+        }
+      }
+    }
+    applyResolvedFacesToDom(mergedResolved);
+    if (typeof onLoaded === "function") onLoaded(mergedResolved);
+  } catch {
+    // Non-fatal: keep existing ESPN/illustrated portraits
+  } finally {
+    pendingBatch.forEach((item) => state.realFacePending.delete(item.key));
+  }
+}
+
+function renderInjuredPlayerAvatar(playerName, matchedAthlete, teamColor, extraClass = "") {
+  const idSeed = matchedAthlete ? matchedAthlete.id : playerName;
+  const teamName = (state.teamDetail && state.teamDetail.teamName) || "";
+  const illus = buildIllustratedFaceDataUrl(playerName, idSeed, teamColor);
+  const realFace = getCachedRealFace(playerName, teamName);
+  const headshotUrl = realFace || (matchedAthlete && /^\d+$/.test(String(matchedAthlete.id))
+    ? `https://a.espncdn.com/i/headshots/soccer/players/full/${matchedAthlete.id}.png`
+    : "");
+  const fKey = realFaceKey(playerName, teamName);
+  return `
+    <span class="injury-avatar-wrap${extraClass ? ` ${extraClass}-wrap` : ""}">
+      <img class="injury-avatar${extraClass ? ` ${extraClass}` : ""}" src="${escapeHtml(headshotUrl || illus)}" data-illus-fallback="${escapeHtml(illus)}" data-face-key="${escapeHtml(fKey)}" alt="${escapeHtml(playerName)}" loading="lazy" referrerpolicy="no-referrer">
+    </span>
+  `;
+}
+
+function formatEurCompact(val) {
+  const num = Number(val) || 0;
+  if (num >= 1_000_000_000) return `€${(num / 1_000_000_000).toFixed(2)}B`;
+  if (num >= 1_000_000) {
+    const m = num / 1_000_000;
+    return `€${m >= 100 ? m.toFixed(0) : m.toFixed(1)}M`;
+  }
+  if (num >= 1_000) return `€${Math.round(num / 1_000)}K`;
+  return `€${num}`;
+}
+
+function formatCareerGrowth(debutEur, currentEur, peakEur) {
+  const start = Number(debutEur) || 0;
+  const end = Number(currentEur) || 0;
+  const peak = Number(peakEur) || 0;
+  if (start <= 0 && peak <= 0) return { headline: "—", sub: "" };
+  const ref = Math.max(end, 0);
+  const diff = ref - start;
+  const sign = diff >= 0 ? "+" : "−";
+  if (start > 0 && end >= start) {
+    const mult = end / start;
+    const multLabel = mult >= 1.5 ? ` (${mult.toFixed(1)}×)` : "";
+    return {
+      headline: `${sign}${formatEurCompact(Math.abs(diff))}${multLabel}`,
+      sub: `From ${formatEurCompact(start)} debut`
+    };
+  }
+  return {
+    headline: `${sign}${formatEurCompact(Math.abs(diff))}`,
+    sub: peak > ref ? `Peak was ${formatEurCompact(peak)}` : "Since pro debut"
+  };
+}
+
+function renderValueInspectorHtml(pt, isPeak = false) {
+  if (!pt) return "";
+  const valLabel = pt.displayValue || formatEurCompact(pt.value);
+  const bits = [pt.date, pt.age ? `Age ${pt.age}` : "", pt.club].filter(Boolean).join(" · ");
+  return `
+    <span class="val-inspector-badge${isPeak ? " is-peak" : ""}">${isPeak ? "🏆 Peak" : "Snapshot"}</span>
+    <strong>${escapeHtml(valLabel)}</strong>
+    <span class="val-inspector-meta">${escapeHtml(bits)}</span>
+  `;
+}
+
+function renderPlayerTransferValueCard(data, loading) {
+  if (loading) {
+    return `
+      <section class="player-value-card">
+        <div class="player-value-head">
+          <h4>💰 Career Transfer Value</h4>
+          <span class="player-value-sub">Loading market value since pro debut…</span>
+        </div>
+        <div class="loading-state loading-state--compact" role="status">
+          <span class="loading-spinner" aria-hidden="true"></span>
+          <span>Fetching career transfer value timeline…</span>
+        </div>
+      </section>
+    `;
+  }
+
+  if (!data || !data.found || !Array.isArray(data.history) || !data.history.length) {
+    return `
+      <section class="player-value-card">
+        <div class="player-value-head">
+          <h4>💰 Career Transfer Value</h4>
+        </div>
+        <p class="detail-empty">Career market value history isn't available for this player yet.</p>
+      </section>
+    `;
+  }
+
+  const history = data.history;
+  state.activePlayerValueHistory = history;
+
+  const first = history[0];
+  const last = history[history.length - 1];
+  let peakIdx = 0;
+  for (let i = 1; i < history.length; i += 1) {
+    if (history[i].value > history[peakIdx].value) peakIdx = i;
+  }
+  const peak = history[peakIdx];
+  const growth = formatCareerGrowth(first.value, last.value, peak.value);
+
+  // Build crisp responsive SVG area/line chart
+  const W = 560;
+  const H = 190;
+  const padL = 56;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const maxVal = Math.max(peak.value, 1_000_000) * 1.12;
+  const minT = history[0].timestamp;
+  const maxT = history[history.length - 1].timestamp;
+  const tSpan = Math.max(1, maxT - minT);
+
+  const pts = history.map((pt, idx) => {
+    const x = history.length === 1 ? padL + plotW / 2 : padL + ((pt.timestamp - minT) / tSpan) * plotW;
+    const y = padT + plotH - (pt.value / maxVal) * plotH;
+    return { x, y, pt, idx };
+  });
+
+  const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaPath = pts.length > 1
+    ? `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+    : "";
+
+  const yTicks = [0, 0.5, 1].map((frac) => ({
+    y: padT + plotH - frac * plotH,
+    label: frac === 0 ? "€0" : formatEurCompact(frac * maxVal)
+  }));
+
+  const xLabelIndices = [...new Set([0, Math.floor((history.length - 1) / 2), history.length - 1])];
+  const transfers = Array.isArray(data.transfers) ? data.transfers.slice(0, 8) : [];
+
+  return `
+    <section class="player-value-card">
+      <div class="player-value-head">
+        <div>
+          <h4>💰 Career Transfer Value</h4>
+          <span class="player-value-sub">Since pro debut${data.debutDate ? ` (${escapeHtml(data.debutDate)}${data.debutAge ? ` · Age ${escapeHtml(data.debutAge)}` : ""})` : ""}</span>
+        </div>
+        <span class="player-value-live-pill">${escapeHtml(data.currentValue || last.displayValue || "—")}</span>
+      </div>
+
+      <div class="player-value-kpis">
+        <div class="player-val-kpi">
+          <span>Pro Debut</span>
+          <strong>${escapeHtml(data.debutValue || first.displayValue || "—")}</strong>
+          <small>${escapeHtml([data.debutYear || "", data.debutClub || ""].filter(Boolean).join(" · "))}</small>
+        </div>
+        <div class="player-val-kpi">
+          <span>Current Value</span>
+          <strong>${escapeHtml(data.currentValue || last.displayValue || "—")}</strong>
+          <small>${escapeHtml(last.club || data.club || "")}</small>
+        </div>
+        <div class="player-val-kpi is-peak">
+          <span>All-Time Peak</span>
+          <strong>${escapeHtml(data.peakValue || peak.displayValue || "—")}</strong>
+          <small>${escapeHtml([data.peakDate || "", data.peakClub || ""].filter(Boolean).join(" · "))}</small>
+        </div>
+        <div class="player-val-kpi">
+          <span>Career Growth</span>
+          <strong>${escapeHtml(growth.headline)}</strong>
+          <small>${escapeHtml(growth.sub)}</small>
+        </div>
+      </div>
+
+      <div class="player-value-inspector" id="player-value-inspector" data-peak-idx="${peakIdx}">
+        ${renderValueInspectorHtml(last, peakIdx === history.length - 1)}
+      </div>
+
+      <div class="player-value-chart-wrap">
+        <svg class="player-value-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Career transfer value timeline chart">
+          <defs>
+            <linearGradient id="valAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#8be28a" stop-opacity="0.34"/>
+              <stop offset="100%" stop-color="#8be28a" stop-opacity="0.02"/>
+            </linearGradient>
+          </defs>
+          ${yTicks.map((tk) => `
+            <line x1="${padL}" y1="${tk.y.toFixed(1)}" x2="${W - padR}" y2="${tk.y.toFixed(1)}" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 4"/>
+            <text x="${padL - 8}" y="${(tk.y + 4).toFixed(1)}" text-anchor="end" fill="#8fa093" font-size="10" font-family="DM Mono, monospace">${escapeHtml(tk.label)}</text>
+          `).join("")}
+          ${areaPath ? `<path d="${areaPath}" fill="url(#valAreaGrad)"/>` : ""}
+          <path d="${linePath}" fill="none" stroke="#8be28a" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+          ${xLabelIndices.map((idx) => {
+            const p = pts[idx];
+            const anchor = idx === 0 ? "start" : idx === history.length - 1 ? "end" : "middle";
+            return `<text x="${p.x.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="#8fa093" font-size="10" font-family="DM Mono, monospace">${escapeHtml(String(p.pt.year || p.pt.date || ""))}</text>`;
+          }).join("")}
+          ${pts.map((p) => {
+            const isPeak = p.idx === peakIdx;
+            const isLast = p.idx === history.length - 1;
+            const r = isPeak ? 5.5 : isLast ? 4.8 : 3.4;
+            return `<circle class="val-chart-dot${isPeak ? " is-peak" : ""}${isLast ? " is-active" : ""}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" data-val-idx="${p.idx}" tabindex="0" aria-label="${escapeHtml(`${p.pt.date}: ${p.pt.displayValue} at ${p.pt.club}`)}"><title>${escapeHtml(`${p.pt.date} · ${p.pt.displayValue} · ${p.pt.club}`)}</title></circle>`;
+          }).join("")}
+        </svg>
+        <p class="player-value-hint">Tap or hover any point on the chart to inspect that year’s market value &amp; club.</p>
+      </div>
+
+      ${transfers.length ? `
+        <div class="player-transfers-block">
+          <h5 class="player-transfers-head">Career Transfer Moves</h5>
+          <div class="player-transfers-list">
+            ${transfers.map((t) => `
+              <div class="player-transfer-row">
+                <span class="player-transfer-season">${escapeHtml(t.season || t.date || "—")}</span>
+                <span class="player-transfer-route">${escapeHtml(t.fromClub || "—")} <span aria-hidden="true">→</span> <strong>${escapeHtml(t.toClub || "—")}</strong></span>
+                <span class="player-transfer-fee">${escapeHtml(!t.fee || t.fee === "-" ? "Senior / Free" : t.fee)}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    </section>
+  `;
+}
+
+async function loadPlayerTransferValueSlot(reqId, playerName, teamName = "") {
+  const slot = state.playerDialogBody && state.playerDialogBody.querySelector("#player-value-slot");
+  if (!slot || !playerName) return;
+  const cacheKey = realFaceKey(playerName, teamName);
+  const cached = state.playerCareerValueCache.get(cacheKey);
+  if (cached) {
+    if (reqId !== state.playerProfileRequest) return;
+    slot.innerHTML = renderPlayerTransferValueCard(cached, false);
+    if (cached.portraitUrl) {
+      applyResolvedFacesToDom({ [cacheKey]: { portraitUrl: cached.portraitUrl, marketValue: cached.currentValue } });
+    }
+    return;
+  }
+
+  try {
+    const url = `/api/player-intel?name=${encodeURIComponent(playerName)}&team=${encodeURIComponent(teamName || "")}`;
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (data && data.ok) {
+      state.playerCareerValueCache.set(cacheKey, data);
+      if (data.portraitUrl) {
+        const info = { tmId: data.tmId, name: data.name, club: data.club, marketValue: data.currentValue || "", portraitUrl: data.portraitUrl };
+        state.realFaceCache.set(cacheKey, info);
+        state.realFaceCache.set(`${normalizeIntelName(playerName)}|`, info);
+        applyResolvedFacesToDom({ [cacheKey]: info });
+      }
+    }
+    if (reqId !== state.playerProfileRequest) return;
+    const liveSlot = state.playerDialogBody && state.playerDialogBody.querySelector("#player-value-slot");
+    if (liveSlot) liveSlot.innerHTML = renderPlayerTransferValueCard(data, false);
+  } catch {
+    if (reqId !== state.playerProfileRequest) return;
+    const liveSlot = state.playerDialogBody && state.playerDialogBody.querySelector("#player-value-slot");
+    if (liveSlot) liveSlot.innerHTML = renderPlayerTransferValueCard(null, false);
+  }
 }
 
 function renderRumourCard(r) {
@@ -4918,6 +5397,30 @@ function renderTeamDetail() {
     </nav>
     <div class="team-tab-panel">${tabBody}</div>
   `;
+
+  // Hydrate real player faces for visible squad/stats/injury views
+  if (!entry.loadingCore && !entry.error && ["overview", "squad", "player-stats", "injuries"].includes(state.teamTab)) {
+    const faceCandidates = [];
+    if (state.teamTab === "overview") {
+      const topBy = (fn) => [...athletes].sort((a, b) => fn(b) - fn(a))[0];
+      [topBy((p) => p.goals), topBy((p) => p.assists), topBy((p) => p.saves), topBy((p) => p.appearances)].filter(Boolean).forEach((p) => {
+        faceCandidates.push({ name: p.name, team: detail.teamName });
+      });
+      ((entry.clubIntel && entry.clubIntel.injuries) || []).slice(0, 4).forEach((inj) => {
+        faceCandidates.push({ name: inj.name, team: detail.teamName });
+      });
+    } else if (state.teamTab === "injuries") {
+      ((entry.clubIntel && entry.clubIntel.injuries) || []).slice(0, 20).forEach((inj) => {
+        faceCandidates.push({ name: inj.name, team: detail.teamName });
+      });
+    } else {
+      [...athletes]
+        .sort((a, b) => (b.appearances + b.goals * 2 + b.assists) - (a.appearances + a.goals * 2 + a.assists))
+        .slice(0, 24)
+        .forEach((p) => faceCandidates.push({ name: p.name, team: detail.teamName }));
+    }
+    if (faceCandidates.length) requestRealPlayerFaces(faceCandidates);
+  }
 }
 
 function renderPage() {
@@ -5349,7 +5852,20 @@ document.querySelector(".player-dialog-close").addEventListener("click", () => {
 state.playerDialog.addEventListener("click", (event) => {
   if (event.target === state.playerDialog) state.playerDialog.close();
 });
-state.playerDialogBody.addEventListener("click", (event) => {
+elements.playerDialogBody.addEventListener("click", (event) => {
+  const valDot = event.target.closest("[data-val-idx]");
+  if (valDot && state.activePlayerValueHistory) {
+    const idx = Number(valDot.dataset.valIdx);
+    const pt = state.activePlayerValueHistory[idx];
+    const inspector = state.playerDialogBody.querySelector("#player-value-inspector");
+    if (pt && inspector) {
+      const isPeak = Number(inspector.dataset.peakIdx) === idx;
+      inspector.innerHTML = renderValueInspectorHtml(pt, isPeak);
+      state.playerDialogBody.querySelectorAll(".val-chart-dot.is-active").forEach((c) => c.classList.remove("is-active"));
+      valDot.classList.add("is-active");
+    }
+    return;
+  }
   const aiToggleBtn = event.target.closest("[data-ai-toggle-compact]");
   if (aiToggleBtn) {
     const card = aiToggleBtn.closest(".ai-briefing-card");
@@ -5384,6 +5900,59 @@ state.playerDialogBody.addEventListener("click", (event) => {
     teamLogo
   });
 });
+
+state.playerDialogBody.addEventListener("mouseover", (event) => {
+  const valDot = event.target.closest("[data-val-idx]");
+  if (!valDot || !state.activePlayerValueHistory) return;
+  const idx = Number(valDot.dataset.valIdx);
+  const pt = state.activePlayerValueHistory[idx];
+  const inspector = state.playerDialogBody.querySelector("#player-value-inspector");
+  if (pt && inspector) {
+    const isPeak = Number(inspector.dataset.peakIdx) === idx;
+    inspector.innerHTML = renderValueInspectorHtml(pt, isPeak);
+    state.playerDialogBody.querySelectorAll(".val-chart-dot.is-active").forEach((c) => c.classList.remove("is-active"));
+    valDot.classList.add("is-active");
+  }
+});
+
+if (elements.leagueStatsContent) {
+  elements.leagueStatsContent.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-stats-player-name]");
+    if (!btn) return;
+    const pName = btn.dataset.statsPlayerName || "Player";
+    const pId = btn.dataset.statsPlayerId || "";
+    const pTeam = btn.dataset.statsPlayerTeam || "";
+    const pTeamId = btn.dataset.statsTeamId || "";
+    const pLeagueId = btn.dataset.statsLeagueId || "eng.1";
+    const pHeadshot = getCachedRealFace(pName, pTeam) || btn.dataset.statsHeadshot || "";
+    if (pId) {
+      openGlobalPlayerDialog({
+        kind: "player",
+        id: pId,
+        name: pName,
+        teamId: pTeamId,
+        teamName: pTeam,
+        leagueSlug: pLeagueId,
+        headshot: pHeadshot
+      });
+    } else {
+      const reqId = ++state.playerProfileRequest;
+      state.playerDialogBody.innerHTML = `
+        <div class="player-dialog-hero player-dialog-hero--compact">
+          ${renderPlayerFaceAvatar({ name: pName, id: pName, team: pTeam, headshot: pHeadshot, teamColor: "#22c55e", sizeClass: "stats-face-wrap--lg", extraClass: "player-dialog-face-img" })}
+          <div class="player-dialog-hero-copy">
+            <p class="player-detail-kicker">${escapeHtml(formatLeagueLabel(pLeagueId, "League Leader"))}</p>
+            <h2 id="player-dialog-title">${escapeHtml(pName)}</h2>
+            ${pTeam ? `<p class="player-detail-team">${escapeHtml(pTeam)}</p>` : ""}
+          </div>
+        </div>
+        <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(null, true)}</div>
+      `;
+      if (!state.playerDialog.open) state.playerDialog.showModal();
+      loadPlayerTransferValueSlot(reqId, pName, pTeam);
+    }
+  });
+}
 
 function safeHttpsUrl(value) {
   return typeof value === "string" && /^https:\/\/[a-z0-9.-]+\/.+/i.test(value) ? value : "";
@@ -5681,7 +6250,7 @@ function selectGlobalSearchItem(item) {
 function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, error) {
   const athlete = (bioData && bioData.athlete) || {};
   const displayName = athlete.displayName || item.name || "Player";
-  const headshotUrl = safeHttpsUrl((athlete.headshot && athlete.headshot.href) || item.headshot);
+  const headshotUrl = getCachedRealFace(displayName, teamName) || safeHttpsUrl((athlete.headshot && athlete.headshot.href) || item.headshot);
   const teamObj = athlete.team || {};
   const teamId = String(teamObj.id || item.teamId || "");
   const teamName = teamObj.displayName || teamObj.name || item.teamName || "";
@@ -5753,11 +6322,13 @@ function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, err
     statsHtml = `<p class="detail-empty">Season stats are not available for this player right now.</p>`;
   }
 
+  const gFaceKey = realFaceKey(displayName, teamName);
+  const gIllus = buildIllustratedFaceDataUrl(displayName, item.id || displayName, "#22c55e");
   return `
     <div class="player-dialog-hero">
       <span class="player-dialog-headshot" aria-hidden="true">
-        ${headshotUrl ? `<img class="player-dialog-headshot-img" src="${escapeHtml(headshotUrl)}" alt="${escapeHtml(displayName)}" referrerpolicy="no-referrer">` : ""}
-        <span class="player-dialog-headshot-fallback"${headshotUrl ? " hidden" : ""}>${escapeHtml(nameInitials(displayName))}</span>
+        <img class="player-dialog-headshot-img" src="${escapeHtml(headshotUrl || gIllus)}" data-illus-fallback="${escapeHtml(gIllus)}" data-face-key="${escapeHtml(gFaceKey)}" alt="${escapeHtml(displayName)}" referrerpolicy="no-referrer">
+        <span class="player-dialog-headshot-fallback" hidden>${escapeHtml(nameInitials(displayName))}</span>
       </span>
       <div class="player-dialog-hero-copy">
         <p class="player-detail-kicker">${escapeHtml(teamName || formatLeagueLabel(leagueSlug, "Worldwide Football"))}</p>
@@ -5769,6 +6340,7 @@ function renderGlobalPlayerProfileHtml(item, bioData, overviewData, loading, err
     ${metaPills.length ? `<div class="player-bio-grid">
       ${metaPills.map((m) => `<div class="player-bio-pill"><span>${escapeHtml(m.name)}</span><strong>${escapeHtml(m.value)}</strong></div>`).join("")}
     </div>` : ""}
+    <div class="player-value-slot" id="player-value-slot">${renderPlayerTransferValueCard(state.playerCareerValueCache.get(gFaceKey) || null, !state.playerCareerValueCache.get(gFaceKey))}</div>
     <div class="ai-player-slot" id="ai-player-slot">${renderAiBriefingCard({
       title: "AI Player Scout",
       briefing: state.aiCache.get(`player:global:${item.id}`) || null,
@@ -5788,6 +6360,10 @@ async function openGlobalPlayerDialog(item) {
   if (cached) {
     state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, cached.bio, cached.overview, false, "");
     if (!state.playerDialog.open) state.playerDialog.showModal();
+    const cachedAth = (cached.bio && cached.bio.athlete) || {};
+    const cachedName = cachedAth.displayName || item.name || "Player";
+    const cachedTeam = (cachedAth.team && (cachedAth.team.displayName || cachedAth.team.name)) || item.teamName || "";
+    loadPlayerTransferValueSlot(reqId, cachedName, cachedTeam);
     const payload = buildPlayerAiPayloadFromGlobal(item, cached.bio, cached.overview);
     loadPlayerAiSlot(reqId, aiCacheKey, payload);
     return;
@@ -5795,6 +6371,7 @@ async function openGlobalPlayerDialog(item) {
 
   state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, null, null, true, "");
   if (!state.playerDialog.open) state.playerDialog.showModal();
+  loadPlayerTransferValueSlot(reqId, item.name || "", item.teamName || "");
 
   try {
     const [bioRes, overviewRes] = await Promise.allSettled([
@@ -5807,6 +6384,8 @@ async function openGlobalPlayerDialog(item) {
     if (bio || overview) {
       state.playerProfileCache.set(item.id, { bio, overview });
       state.playerDialogBody.innerHTML = renderGlobalPlayerProfileHtml(item, bio, overview, false, "");
+      const ath = (bio && bio.athlete) || {};
+      loadPlayerTransferValueSlot(reqId, ath.displayName || item.name || "", (ath.team && (ath.team.displayName || ath.team.name)) || item.teamName || "");
       const payload = buildPlayerAiPayloadFromGlobal(item, bio, overview);
       loadPlayerAiSlot(reqId, aiCacheKey, payload);
     } else {
@@ -6526,6 +7105,9 @@ function getGoalFaceImage(url, onLoadCallback) {
   const entry = { status: "loading", img: null };
   state.faceImageCache.set(url, entry);
   const img = new Image();
+  if (/transfermarkt\.technology/i.test(url)) {
+    img.crossOrigin = "anonymous";
+  }
   img.referrerPolicy = "no-referrer";
   img.onload = () => {
     entry.status = "loaded";
@@ -6672,10 +7254,35 @@ function startGoalCanvasReplay(goal) {
   const def2Meta = defenders[1] || { id: "d2", name: "Defender", headshot: "" };
   const gkMeta = goal.gk || { id: "gk", name: "Goalkeeper", headshot: "" };
 
-  // Trigger non-blocking preload of real ESPN headshots (swap seamlessly when loaded)
-  const triggerRedraw = () => {};
-  [goal.scorerHeadshot, goal.assisterHeadshot, gkMeta.headshot, def1Meta.headshot, def2Meta.headshot].forEach((u) => {
+  const scorerFace = () => getCachedRealFace(goal.scorer, goal.teamName) || goal.scorerRealFace || goal.scorerHeadshot;
+  const assisterFace = () => (goal.assister ? (getCachedRealFace(goal.assister, goal.teamName) || goal.assisterRealFace || goal.assisterHeadshot) : "");
+  const gkFace = () => getCachedRealFace(gkMeta.name, goal.concedingTeam) || gkMeta.realFace || gkMeta.headshot;
+  const def1Face = () => getCachedRealFace(def1Meta.name, goal.concedingTeam) || def1Meta.realFace || def1Meta.headshot;
+  const def2Face = () => getCachedRealFace(def2Meta.name, goal.concedingTeam) || def2Meta.realFace || def2Meta.headshot;
+
+  let drawFrameFn = null;
+  const triggerRedraw = () => {
+    if (!state.goalReplayRaf && typeof drawFrameFn === "function") {
+      drawFrameFn(performance.now(), true);
+    }
+  };
+  [scorerFace(), assisterFace(), gkFace(), def1Face(), def2Face()].forEach((u) => {
     if (u) getGoalFaceImage(u, triggerRedraw);
+  });
+
+  // Resolve real Transfermarkt player faces for all participants in the 2D replay
+  const faceTargets = [
+    { name: goal.scorer, team: goal.teamName || "" },
+    goal.assister ? { name: goal.assister, team: goal.teamName || "" } : null,
+    gkMeta && gkMeta.name ? { name: gkMeta.name, team: goal.concedingTeam || "" } : null,
+    def1Meta && def1Meta.name ? { name: def1Meta.name, team: goal.concedingTeam || "" } : null,
+    def2Meta && def2Meta.name ? { name: def2Meta.name, team: goal.concedingTeam || "" } : null
+  ].filter(Boolean);
+  requestRealPlayerFaces(faceTargets, () => {
+    [scorerFace(), assisterFace(), gkFace(), def1Face(), def2Face()].forEach((u) => {
+      if (u) getGoalFaceImage(u, triggerRedraw);
+    });
+    triggerRedraw();
   });
 
   const totalMs = 4900;
@@ -6767,7 +7374,16 @@ function startGoalCanvasReplay(goal) {
     if (img) {
       ctx.fillStyle = "#18231b";
       ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-      ctx.drawImage(img, x - radius, y - radius * 1.02, radius * 2, radius * 2.15);
+      const nw = img.naturalWidth || img.width;
+      const nh = img.naturalHeight || img.height;
+      if (nw > 0 && nh > 0) {
+        const sq = Math.min(nw, nh);
+        const sx = (nw - sq) / 2;
+        const sy = Math.max(0, Math.min(nh - sq, nh * 0.04));
+        ctx.drawImage(img, sx, sy, sq, sq, x - radius, y - radius, radius * 2, radius * 2);
+      } else {
+        ctx.drawImage(img, x - radius, y - radius * 1.02, radius * 2, radius * 2.15);
+      }
     } else {
       drawIllustratedFaceOnCanvas(ctx, x, y, radius - 1.5, name, id, jerseyColor);
     }
@@ -6900,19 +7516,19 @@ function startGoalCanvasReplay(goal) {
     const def2X = def2StartX - easeOutCubic(shotT) * 18;
     const def2Y = def2StartY + easeOutCubic(shotT) * (pShotY < goalMidY ? -22 : 22);
 
-    drawPlayerFaceNode(def1X, def1Y, 15, {
+    drawPlayerFaceNode(def1X, def1Y, 16, {
       name: def1Meta.name,
       id: def1Meta.id,
-      headshotUrl: def1Meta.headshot,
+      headshotUrl: def1Face(),
       ringColor: "#f27670",
       jerseyColor: goal.defKitColor,
       label: def1Meta.name.split(/\s+/).slice(-1)[0],
       labelAbove: false
     });
-    drawPlayerFaceNode(def2X, def2Y, 15, {
+    drawPlayerFaceNode(def2X, def2Y, 16, {
       name: def2Meta.name,
       id: def2Meta.id,
-      headshotUrl: def2Meta.headshot,
+      headshotUrl: def2Face(),
       ringColor: "#f27670",
       jerseyColor: goal.defKitColor,
       label: def2Meta.name.split(/\s+/).slice(-1)[0],
@@ -6923,10 +7539,10 @@ function startGoalCanvasReplay(goal) {
     const diveSide = netTargetY > goalMidY ? 1 : -1;
     const gkY = goalMidY + easeOutCubic(shotT) * diveSide * 26;
     const gkX = goalLineX - 10;
-    drawPlayerFaceNode(gkX, gkY, 16, {
+    drawPlayerFaceNode(gkX, gkY, 17, {
       name: gkMeta.name,
       id: gkMeta.id,
-      headshotUrl: gkMeta.headshot,
+      headshotUrl: gkFace(),
       ringColor: "#f6c85f",
       jerseyColor: "#d97706",
       label: "GK",
@@ -6935,10 +7551,10 @@ function startGoalCanvasReplay(goal) {
 
     // Assister & Scorer faces
     if (goal.assister) {
-      drawPlayerFaceNode(pStartX, pStartY, 16, {
+      drawPlayerFaceNode(pStartX, pStartY, 17, {
         name: goal.assister,
         id: goal.assisterId,
-        headshotUrl: goal.assisterHeadshot,
+        headshotUrl: assisterFace(),
         ringColor: "#5db7ff",
         jerseyColor: goal.attKitColor,
         label: goal.assister.split(/\s+/).slice(-1)[0],
@@ -6948,10 +7564,10 @@ function startGoalCanvasReplay(goal) {
 
     const scorerX = goal.assister ? pShotX - 20 + buildE * 20 : pStartX + buildE * (pShotX - pStartX);
     const scorerY = goal.assister ? pShotY + (coords.curveDir * 6) * (1 - buildE) : pStartY + buildE * (pShotY - pStartY);
-    drawPlayerFaceNode(scorerX, scorerY, 18, {
+    drawPlayerFaceNode(scorerX, scorerY, 20, {
       name: goal.scorer,
       id: goal.scorerId,
-      headshotUrl: goal.scorerHeadshot,
+      headshotUrl: scorerFace(),
       ringColor: "#8be28a",
       jerseyColor: goal.attKitColor,
       label: goal.scorer.split(/\s+/).slice(-1)[0],
@@ -7013,6 +7629,7 @@ function startGoalCanvasReplay(goal) {
     }
   }
 
+  drawFrameFn = frame;
   state.goalReplayRaf = requestAnimationFrame(frame);
 }
 
@@ -7154,17 +7771,18 @@ function renderGoalVideoDialogContent(goal, mode) {
   } else {
     const tactics = analyzeGoalTactics(goal);
     const castItems = [
-      { role: "Scorer", name: goal.scorer, id: goal.scorerId, headshot: goal.scorerHeadshot, jerseyColor: goal.attKitColor, ring: "#8be28a" },
-      goal.assister ? { role: "Assist", name: goal.assister, id: goal.assisterId, headshot: goal.assisterHeadshot, jerseyColor: goal.attKitColor, ring: "#5db7ff" } : null,
-      goal.gk ? { role: "Keeper", name: goal.gk.name, id: goal.gk.id, headshot: goal.gk.headshot, jerseyColor: "#d97706", ring: "#f6c85f" } : null
+      { role: "Scorer", name: goal.scorer, team: goal.teamName || "", id: goal.scorerId, headshot: getCachedRealFace(goal.scorer, goal.teamName) || goal.scorerHeadshot, jerseyColor: goal.attKitColor, ring: "#8be28a" },
+      goal.assister ? { role: "Assist", name: goal.assister, team: goal.teamName || "", id: goal.assisterId, headshot: getCachedRealFace(goal.assister, goal.teamName) || goal.assisterHeadshot, jerseyColor: goal.attKitColor, ring: "#5db7ff" } : null,
+      goal.gk ? { role: "Keeper", name: goal.gk.name, team: goal.concedingTeam || "", id: goal.gk.id, headshot: getCachedRealFace(goal.gk.name, goal.concedingTeam) || goal.gk.headshot, jerseyColor: "#d97706", ring: "#f6c85f" } : null
     ].filter(Boolean);
 
     const castHtml = `<div class="goal-cast-strip">
       ${castItems.map((c) => {
         const illus = buildIllustratedFaceDataUrl(c.name, c.id, c.jerseyColor);
+        const fKey = realFaceKey(c.name, c.team);
         return `<div class="goal-cast-chip" style="--cast-ring:${c.ring}">
           <span class="goal-cast-avatar">
-            <img class="goal-cast-img" src="${escapeHtml(c.headshot || illus)}" data-illus-fallback="${escapeHtml(illus)}" alt="${escapeHtml(c.name)}" referrerpolicy="no-referrer">
+            <img class="goal-cast-img" src="${escapeHtml(c.headshot || illus)}" data-illus-fallback="${escapeHtml(illus)}" data-face-key="${escapeHtml(fKey)}" alt="${escapeHtml(c.name)}" referrerpolicy="no-referrer">
           </span>
           <span class="goal-cast-copy">
             <small>${escapeHtml(c.role)}</small>

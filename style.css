@@ -4407,3 +4407,357 @@ h1 { font-size: 42px; }
     grid-template-columns: 1fr;
   }
 }
+
+/* Real Player Faces in Stats, Squad & Dialogs */
+.stats-face-wrap {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1.5px solid #334538;
+  background: #18231b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stats-face-wrap--xs {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
+
+.stats-face-wrap--sm {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+}
+
+.stats-face-wrap--md {
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-color: rgba(139, 226, 138, 0.45);
+}
+
+.stats-face-wrap--lg {
+  flex: 0 0 58px;
+  width: 58px;
+  height: 58px;
+  border: 2px solid rgba(139, 226, 138, 0.65);
+}
+
+.stats-face-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.leader-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.leader-row-btn:hover {
+  background: rgba(139, 226, 138, 0.08);
+}
+
+.leader-row-btn:hover .stats-face-wrap {
+  border-color: var(--green);
+}
+
+.leader-row-btn .leader-player {
+  min-width: 0;
+}
+
+.leader-mv-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(22, 101, 52, 0.36);
+  border: 1px solid rgba(139, 226, 138, 0.4);
+  color: #bbf7d0;
+  font: 600 10px "DM Mono", monospace;
+}
+
+.squad-player-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.squad-player-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.team-performer-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.player-dialog-hero--compact {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.player-dialog-hero--compact .player-detail-kicker {
+  margin: 0 0 2px;
+}
+
+.player-dialog-hero--compact .player-detail-team {
+  margin: 2px 0 0;
+}
+
+/* Career Transfer Value Card & Interactive Chart */
+.player-value-slot {
+  margin: 14px 0;
+}
+
+.player-value-card {
+  padding: 14px;
+  border: 1px solid rgba(139, 226, 138, 0.28);
+  border-radius: 11px;
+  background: linear-gradient(155deg, rgba(20, 34, 24, 0.92), rgba(14, 19, 16, 0.98));
+}
+
+.player-value-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.player-value-head h4 {
+  margin: 0;
+  color: #eef9ef;
+  font: 700 14.5px "Space Grotesk", sans-serif;
+}
+
+.player-value-sub {
+  display: block;
+  margin-top: 2px;
+  color: #9bb19f;
+  font: 11px "DM Mono", monospace;
+}
+
+.player-value-live-pill {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(139, 226, 138, 0.16);
+  border: 1px solid rgba(139, 226, 138, 0.5);
+  color: var(--green);
+  font: 700 12.5px "DM Mono", monospace;
+}
+
+.player-value-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.player-val-kpi {
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(10, 15, 12, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.player-val-kpi.is-peak {
+  border-color: rgba(250, 204, 21, 0.42);
+  background: rgba(66, 48, 12, 0.25);
+}
+
+.player-val-kpi span {
+  color: #8fa093;
+  font: 600 9.5px "DM Mono", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.player-val-kpi strong {
+  color: #f3f9f3;
+  font: 700 14px "DM Mono", monospace;
+}
+
+.player-val-kpi.is-peak strong {
+  color: #fde68a;
+}
+
+.player-val-kpi small {
+  color: #9eb0a2;
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-value-inspector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #101612;
+  font-size: 12px;
+}
+
+.player-value-inspector strong {
+  color: var(--green);
+  font: 700 13px "DM Mono", monospace;
+}
+
+.val-inspector-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(139, 226, 138, 0.14);
+  color: #bbf7d0;
+  font: 700 9.5px "DM Mono", monospace;
+  text-transform: uppercase;
+}
+
+.val-inspector-badge.is-peak {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde68a;
+}
+
+.val-inspector-meta {
+  color: #b7c4b9;
+  font: 11px "DM Mono", monospace;
+}
+
+.player-value-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.player-value-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.val-chart-dot {
+  fill: #8be28a;
+  stroke: #0e1610;
+  stroke-width: 1.8;
+  cursor: pointer;
+  transition: r 0.12s ease, fill 0.12s ease;
+}
+
+.val-chart-dot.is-peak {
+  fill: #facc15;
+}
+
+.val-chart-dot.is-active,
+.val-chart-dot:hover,
+.val-chart-dot:focus {
+  fill: #ffffff;
+  stroke: #8be28a;
+  stroke-width: 2.5;
+  outline: none;
+}
+
+.player-value-hint {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.player-transfers-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.player-transfers-head {
+  margin: 0 0 8px;
+  color: #e4f0e6;
+  font: 600 12.5px "Space Grotesk", sans-serif;
+}
+
+.player-transfers-list {
+  display: grid;
+  gap: 6px;
+}
+
+.player-transfer-row {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(12, 17, 13, 0.72);
+  font-size: 12px;
+}
+
+.player-transfer-season {
+  color: #9bb19f;
+  font: 600 11px "DM Mono", monospace;
+}
+
+.player-transfer-route {
+  color: #d6e1d7;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-transfer-fee {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #1b261e;
+  border: 1px solid #304235;
+  color: #e8f5e9;
+  font: 600 11px "DM Mono", monospace;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .player-value-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .player-transfer-row {
+    grid-template-columns: 48px 1fr;
+  }
+  .player-transfer-fee {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}

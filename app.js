@@ -319,6 +319,12 @@ const state = {
   standingsSeason: "current",
   standingsSeasonLoading: false,
   standingsSeasonRequest: 0,
+  matchWatchCache: new Map(),
+  matchWatchLoading: false,
+  matchWatchError: "",
+  matchWatchRequest: 0,
+  activeWatchVideo: null,
+  activeWatchPlaying: false,
   playerDialog: document.querySelector("#player-dialog"),
   playerDialogBody: document.querySelector("#player-dialog-body")
 };
@@ -2153,6 +2159,272 @@ function extractMatchGoals(summary, match) {
   return { goals, clips, highlightClips: clips.filter((c) => !usedClipIds.has(c.id)) };
 }
 
+function getMatchWatchKey(match) {
+  return `${match.id}:${match.state}`;
+}
+
+function getUnifiedMatchWatchVideos(summary, match, watchData) {
+  const espnClips = extractMatchVideoClips(summary)
+    .filter((c) => c.mp4Url)
+    .slice(0, 3)
+    .map((c) => ({
+      videoId: `espn-${c.id}`,
+      title: c.headline,
+      channel: "ESPN Official Clip",
+      duration: c.duration || "",
+      isLive: false,
+      kind: "highlight",
+      source: "espn",
+      thumbnail: c.thumbnail || "",
+      mp4Url: c.mp4Url,
+      watchUrl: c.webUrl || c.mp4Url
+    }));
+  const ytHighlights = watchData && Array.isArray(watchData.highlights) ? watchData.highlights : [];
+  const watchalongs = watchData && Array.isArray(watchData.watchalongs) ? watchData.watchalongs : [];
+  return {
+    highlights: [...espnClips, ...ytHighlights],
+    watchalongs
+  };
+}
+
+function pickDefaultWatchVideo(match, highlights, watchalongs) {
+  if (match && match.state !== "post") {
+    return watchalongs.find((v) => v.isLive) || watchalongs[0] || highlights[0] || null;
+  }
+  return highlights[0] || watchalongs[0] || null;
+}
+
+async function loadMatchWatch(match, forceRefresh = false) {
+  if (!match) return;
+  const key = getMatchWatchKey(match);
+  const summary = state.detailData || {};
+
+  if (!forceRefresh && state.matchWatchCache.has(key)) {
+    const cached = state.matchWatchCache.get(key);
+    const { highlights, watchalongs } = getUnifiedMatchWatchVideos(summary, match, cached);
+    const all = [...highlights, ...watchalongs];
+    const stillValid = state.activeWatchVideo && all.some((v) => v.videoId === state.activeWatchVideo.videoId);
+    if (!stillValid) {
+      state.activeWatchVideo = pickDefaultWatchVideo(match, highlights, watchalongs);
+      state.activeWatchPlaying = false;
+    }
+    state.matchWatchLoading = false;
+    state.matchWatchError = "";
+    if (state.detailMatchId === match.id && state.detailTab === "watch") renderMatchDetails();
+    return;
+  }
+
+  state.matchWatchLoading = true;
+  state.matchWatchError = "";
+  const requestId = ++state.matchWatchRequest;
+  if (state.detailMatchId === match.id && state.detailTab === "watch") renderMatchDetails();
+
+  try {
+    const params = new URLSearchParams({
+      home: match.home.displayName || match.home.name || "",
+      away: match.away.displayName || match.away.name || "",
+      league: (match.league && match.league.name) || "",
+      leagueId: (match.league && match.league.id) || "",
+      date: match.date || "",
+      state: match.state || "pre",
+      broadcasts: Array.isArray(match.broadcasts) ? match.broadcasts.join(",") : ""
+    });
+    const res = await fetch(`/api/match-watch?${params.toString()}`);
+    if (!res.ok) throw new Error(`Watch feed failed (${res.status})`);
+    const data = await res.json();
+    if (requestId !== state.matchWatchRequest || state.detailMatchId !== match.id) return;
+    state.matchWatchCache.set(key, data);
+    const { highlights, watchalongs } = getUnifiedMatchWatchVideos(state.detailData || {}, match, data);
+    state.activeWatchVideo = pickDefaultWatchVideo(match, highlights, watchalongs);
+    state.activeWatchPlaying = false;
+  } catch (error) {
+    if (requestId !== state.matchWatchRequest || state.detailMatchId !== match.id) return;
+    state.matchWatchError = error.message || "Could not load highlights right now.";
+  } finally {
+    if (requestId === state.matchWatchRequest) {
+      state.matchWatchLoading = false;
+      if (state.detailMatchId === match.id && state.detailTab === "watch") renderMatchDetails();
+    }
+  }
+}
+
+function renderWatchVideoCard(video, index, rail, activeId) {
+  const isActive = Boolean(activeId && video.videoId === activeId);
+  const badgeHtml = video.isLive
+    ? `<span class="watch-live-badge"><span class="watch-live-badge-dot" aria-hidden="true"></span>LIVE</span>`
+    : video.source === "espn"
+      ? `<span class="watch-source-badge">ESPN</span>`
+      : video.duration
+        ? `<span class="watch-duration-pill">${escapeHtml(video.duration)}</span>`
+        : "";
+  const thumbHtml = video.thumbnail
+    ? `<img src="${escapeHtml(video.thumbnail)}" alt="${escapeHtml(video.title)}" loading="lazy" referrerpolicy="no-referrer">`
+    : `<div class="watch-thumb-fallback" aria-hidden="true">▶</div>`;
+  return `
+    <button type="button" class="watch-video-card${isActive ? " is-active" : ""}" data-watch-rail="${escapeHtml(rail)}" data-watch-pick="${index}">
+      <div class="watch-video-thumb">
+        ${thumbHtml}
+        ${badgeHtml}
+        <span class="watch-thumb-play" aria-hidden="true">▶</span>
+      </div>
+      <div class="watch-video-copy">
+        <strong>${escapeHtml(video.title)}</strong>
+        <small>${escapeHtml(video.channel || (rail === "watchalongs" ? "Matchday Stream" : "Official Channel"))}</small>
+      </div>
+    </button>
+  `;
+}
+
+function renderMatchWatchHub(summary, match) {
+  const key = getMatchWatchKey(match);
+  const watchData = state.matchWatchCache.get(key) || null;
+  const broadcasters = watchData && Array.isArray(watchData.broadcasters) ? watchData.broadcasters : [];
+  const { highlights, watchalongs } = getUnifiedMatchWatchVideos(summary, match, watchData);
+  const allVideos = [...highlights, ...watchalongs];
+  const active = state.activeWatchVideo && allVideos.some((v) => v.videoId === state.activeWatchVideo.videoId)
+    ? state.activeWatchVideo
+    : pickDefaultWatchVideo(match, highlights, watchalongs);
+  const activeId = active ? active.videoId : "";
+  const isMasked = Boolean(match && state.spoilerShield && match.state !== "pre" && !state.revealedMatchIds.has(match.id));
+
+  const fallbackBroadcastHtml = !broadcasters.length && Array.isArray(match.broadcasts) && match.broadcasts.length
+    ? `<div class="watch-broadcaster-grid">${match.broadcasts.map((name) => `
+        <article class="watch-broadcaster-card" style="--b-color: #34d399;">
+          <div class="watch-broadcaster-info">
+            <span class="watch-broadcaster-dot" aria-hidden="true"></span>
+            <div>
+              <strong>${escapeHtml(name)}</strong>
+              <small>Match broadcaster</small>
+            </div>
+          </div>
+          <span class="watch-broadcaster-tag">Detected</span>
+        </article>
+      `).join("")}</div>`
+    : "";
+
+  const broadcasterSection = `
+    <section class="watch-section">
+      <div class="watch-section-head">
+        <div>
+          <p class="watch-kicker">OFFICIAL LIVE STREAMING</p>
+          <h3>Where to watch live</h3>
+        </div>
+        <span class="watch-legal-note">Official licensed broadcasters &amp; verified YouTube embeds.</span>
+      </div>
+      ${broadcasters.length
+        ? `<div class="watch-broadcaster-grid">${broadcasters.map((b) => `
+            <article class="watch-broadcaster-card" style="--b-color: ${escapeHtml(b.color || "#34d399")};">
+              <div class="watch-broadcaster-info">
+                <span class="watch-broadcaster-dot" aria-hidden="true"></span>
+                <div>
+                  <div class="watch-broadcaster-title-row">
+                    <strong>${escapeHtml(b.name)}</strong>
+                    <span class="watch-broadcaster-tag${b.detected ? " is-detected" : ""}">${b.detected ? "Detected" : "Official"}</span>
+                  </div>
+                  <small>${escapeHtml(b.note || "Official Broadcast")}</small>
+                </div>
+              </div>
+              <a class="watch-broadcaster-cta" href="${escapeHtml(b.url)}" target="_blank" rel="noopener noreferrer">Watch Live ↗</a>
+            </article>
+          `).join("")}</div>`
+        : fallbackBroadcastHtml || (state.matchWatchLoading ? `<p class="watch-status-msg">Checking official broadcasters…</p>` : `<p class="watch-status-msg">Check your local sports broadcaster for live TV rights.</p>`)}
+    </section>
+  `;
+
+  if (isMasked) {
+    return `<div class="watch-hub">
+      ${broadcasterSection}
+      <div class="spoiler-lineup-shield">
+        <strong>Highlights &amp; watchalongs hidden by Spoiler Shield</strong>
+        <p>Reveal this match when you’re ready to watch highlights and live reactions.</p>
+        <button class="tool-btn" type="button" data-reveal-lineup="${escapeHtml(match.id)}">Reveal highlights &amp; watchalongs</button>
+      </div>
+    </div>`;
+  }
+
+  let mediaContent = "";
+  if (state.matchWatchLoading && !watchData && !highlights.length) {
+    mediaContent = `<div class="watch-loading-card" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Finding official broadcasters, highlights &amp; live watchalongs…</span></div>`;
+  } else {
+    let theaterHtml = "";
+    if (active) {
+      const pillLabel = active.isLive
+        ? "LIVE ON YOUTUBE"
+        : active.source === "espn"
+          ? "ESPN CLIP"
+          : active.kind === "watchalong"
+            ? "MATCHDAY WATCHALONG"
+            : "OFFICIAL HIGHLIGHT";
+      const externalLabel = active.source === "espn" ? "Open on ESPN ↗" : "Open on YouTube ↗";
+      let playerInner = "";
+      if (state.activeWatchPlaying) {
+        if (active.source === "espn" && active.mp4Url) {
+          playerInner = `<video class="watch-theater-video" controls autoplay playsinline${active.thumbnail ? ` poster="${escapeHtml(active.thumbnail)}"` : ""}><source src="${escapeHtml(active.mp4Url)}" type="video/mp4"></video>`;
+        } else {
+          playerInner = `<iframe class="watch-theater-iframe" src="${escapeHtml(active.embedUrl)}" title="${escapeHtml(active.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+        }
+      } else {
+        playerInner = `
+          <button type="button" class="watch-theater-poster" data-watch-play="1" aria-label="Play ${escapeHtml(active.title)}">
+            ${active.thumbnail ? `<img src="${escapeHtml(active.thumbnail)}" alt="${escapeHtml(active.title)}" referrerpolicy="no-referrer">` : ""}
+            <span class="watch-theater-scrim" aria-hidden="true"></span>
+            <span class="watch-theater-pill${active.isLive ? " is-live" : ""}">${active.isLive ? `<span class="watch-live-badge-dot" aria-hidden="true"></span>` : ""}${escapeHtml(pillLabel)}</span>
+            <span class="watch-theater-play-btn" aria-hidden="true">▶</span>
+          </button>
+        `;
+      }
+      theaterHtml = `
+        <section class="watch-theater" aria-label="Featured video player">
+          <div class="watch-theater-frame">${playerInner}</div>
+          <div class="watch-theater-meta">
+            <div class="watch-theater-title-group">
+              <strong>${escapeHtml(active.title)}</strong>
+              <small>${escapeHtml(active.channel)}${active.duration ? ` · ${escapeHtml(active.duration)}` : ""}</small>
+            </div>
+            ${active.watchUrl ? `<a class="watch-theater-ext" href="${escapeHtml(active.watchUrl)}" target="_blank" rel="noopener noreferrer">${externalLabel}</a>` : ""}
+          </div>
+        </section>
+      `;
+    }
+
+    const watchalongRail = watchalongs.length
+      ? `<section class="watch-section">
+          <div class="watch-section-head">
+            <div>
+              <p class="watch-kicker">${match.state === "in" ? "LIVE NOW & MATCHDAY" : "FAN & STUDIO COVERAGE"}</p>
+              <h3>Live watchalongs &amp; matchday shows</h3>
+            </div>
+          </div>
+          <div class="watch-video-grid">${watchalongs.map((v, idx) => renderWatchVideoCard(v, idx, "watchalongs", activeId)).join("")}</div>
+        </section>`
+      : "";
+
+    const highlightRail = highlights.length
+      ? `<section class="watch-section">
+          <div class="watch-section-head">
+            <div>
+              <p class="watch-kicker">VERIFIED OFFICIAL CLIPS</p>
+              <h3>Official match highlights</h3>
+            </div>
+          </div>
+          <div class="watch-video-grid">${highlights.map((v, idx) => renderWatchVideoCard(v, idx, "highlights", activeId)).join("")}</div>
+        </section>`
+      : "";
+
+    const railsHtml = match.state !== "post"
+      ? `${watchalongRail}${highlightRail}`
+      : `${highlightRail}${watchalongRail}`;
+
+    const emptyHtml = !theaterHtml && !railsHtml
+      ? `<p class="watch-status-msg">${escapeHtml(state.matchWatchError || "No verified highlights or live watchalongs are available for this match yet — use the official broadcasters above.")}</p>`
+      : "";
+
+    mediaContent = `${theaterHtml}${railsHtml}${emptyHtml}`;
+  }
+
+  return `<div class="watch-hub">${broadcasterSection}${mediaContent}</div>`;
+}
+
 function renderRelatedMatchMedia(summary, match) {
   const clips = extractMatchVideoClips(summary);
   const inlineVideos = clips.filter((c) => c.mp4Url);
@@ -2213,17 +2485,24 @@ function updateMatchFromSummary(match, summary) {
   }
 }
 
-async function loadMatchDetails(matchId, preserveTab = false) {
+async function loadMatchDetails(matchId, preserveTab = false, initialTab = "overview") {
   const match = state.matches.find((item) => item.id === matchId);
   if (!match) return;
   state.detailMatchId = matchId;
-  if (!preserveTab) state.detailTab = "overview";
-  if (!preserveTab) state.detailData = null;
+  if (!preserveTab) {
+    state.detailTab = initialTab || "overview";
+    state.detailData = null;
+    state.activeWatchVideo = null;
+    state.activeWatchPlaying = false;
+  }
   state.detailError = "";
   state.detailLoading = !preserveTab || !state.detailData;
   const requestId = ++state.detailRequest;
   history.replaceState(null, "", `#match/${encodeURIComponent(matchId)}`);
   renderPage();
+  if (state.detailTab === "watch") {
+    loadMatchWatch(match);
+  }
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(matchId)}`;
     const summary = await fetchJson(url);
@@ -3049,17 +3328,18 @@ function renderMatchDetails() {
   const status = match.state === "in" ? match.status || "LIVE"
     : match.state === "post" ? "Full time"
       : formatDate(new Date(match.date), { dateStyle: "medium", timeStyle: "short" });
-  const tabs = ["overview", "lineups", "stats", "media"];
+  const tabs = ["overview", "watch", "lineups", "stats", "media"];
   const panel = state.detailLoading
     ? `<p class="detail-empty">Loading match details…</p>`
     : state.detailError
       ? `<p class="detail-error">Match details could not be loaded: ${escapeHtml(state.detailError)}</p>`
       : state.detailTab === "overview" ? renderMatchEvents(summary, match)
-        : state.detailTab === "lineups" ? renderLineups(summary, match)
-          : state.detailTab === "stats" ? renderStatistics(summary, match)
-            : renderRelatedMatchMedia(summary, match);
+        : state.detailTab === "watch" ? renderMatchWatchHub(summary, match)
+          : state.detailTab === "lineups" ? renderLineups(summary, match)
+            : state.detailTab === "stats" ? renderStatistics(summary, match)
+              : renderRelatedMatchMedia(summary, match);
   const broadcastHero = match.broadcasts && match.broadcasts.length
-    ? `<div class="broadcast-container-hero"><span class="broadcast-label-hero">📺 Where to watch:</span>${match.broadcasts.map((b) => `<span class="broadcast-badge-hero">${escapeHtml(b)}</span>`).join("")}</div>`
+    ? `<div class="broadcast-container-hero"><span class="broadcast-label-hero"><span class="broadcast-signal-dot" aria-hidden="true"></span> Where to watch:</span>${match.broadcasts.map((b) => `<button type="button" class="broadcast-badge-hero broadcast-badge-hero--btn" data-watch-open-tab="1">${escapeHtml(b)}</button>`).join("")}</div>`
     : "";
   const calendarHero = match.state === "pre"
     ? `<button class="tool-btn" data-cal-id="${escapeHtml(match.id)}" type="button" style="margin-top:10px;">📅 Add Fixture to Calendar</button>`
@@ -3078,7 +3358,12 @@ function renderMatchDetails() {
       ${calendarHero}
     </header>
     <nav class="detail-tabs" role="tablist" aria-label="Match details">
-      ${tabs.map((tab) => `<button type="button" role="tab" data-detail-tab="${tab}" aria-selected="${state.detailTab === tab}" class="${state.detailTab === tab ? "active" : ""}">${tab === "stats" ? "Stats" : tab[0].toUpperCase() + tab.slice(1)}</button>`).join("")}
+      ${tabs.map((tab) => {
+        const label = tab === "watch"
+          ? (match.state === "in" ? `<span class="tab-live-dot"></span> Watch` : "Watch &amp; Highlights")
+          : tab === "stats" ? "Stats" : tab[0].toUpperCase() + tab.slice(1);
+        return `<button type="button" role="tab" data-detail-tab="${tab}" aria-selected="${state.detailTab === tab}" class="${state.detailTab === tab ? "active" : ""}">${label}</button>`;
+      }).join("")}
     </nav>
     <div class="detail-panel">${panel}</div>
   `;
@@ -3196,9 +3481,9 @@ function renderMatch(match) {
       <div class="match-state">
         <span class="match-status ${status.className}">${escapeHtml(status.main)}</span>
         ${liveDrama ? `<span class="drama-pulse-badge">90+ Drama</span>` : ""}
-        ${hasBroadcast ? `<span class="broadcast-pill" title="Watch on ${escapeHtml(match.broadcasts.join(', '))}">📺 ${escapeHtml(match.broadcasts[0])}</span>` : ""}
+        ${hasBroadcast ? `<button type="button" class="broadcast-pill broadcast-pill--btn" data-match-watch="${escapeHtml(match.id)}" title="Watch live &amp; highlights (${escapeHtml(match.broadcasts.join(', '))})"><span class="broadcast-signal-dot" aria-hidden="true"></span>${escapeHtml(match.broadcasts[0])}</button>` : ""}
         ${status.note ? `<span class="match-note">${escapeHtml(status.note)}</span>` : ""}
-        ${match.provider === "openligadb" ? "" : `<div class="match-quick-links"><button class="match-detail-link" type="button" data-match-detail="${escapeHtml(match.id)}">Details</button><span class="match-link-dot" aria-hidden="true">·</span><button class="match-detail-link match-lineup-link" type="button" data-match-lineup="${escapeHtml(match.id)}">Lineups</button></div>`}
+        ${match.provider === "openligadb" ? "" : `<div class="match-quick-links"><button class="match-detail-link" type="button" data-match-detail="${escapeHtml(match.id)}">Details</button><span class="match-link-dot" aria-hidden="true">·</span><button class="match-detail-link match-watch-link" type="button" data-match-watch="${escapeHtml(match.id)}">Watch</button><span class="match-link-dot" aria-hidden="true">·</span><button class="match-detail-link match-lineup-link" type="button" data-match-lineup="${escapeHtml(match.id)}">Lineups</button></div>`}
       </div>
       <div class="teams">
         <div class="team">${clubBadge(match.home, "club-badge--fixture")}<span class="team-name">${escapeHtml(match.home.displayName || match.home.name || "Home")}</span></div>
@@ -6711,6 +6996,11 @@ elements.matchList.addEventListener("click", (event) => {
     loadLineupSummary(state.lineupsMatchId);
     return;
   }
+  const watchButton = event.target.closest("[data-match-watch]");
+  if (watchButton) {
+    loadMatchDetails(watchButton.dataset.matchWatch, false, "watch");
+    return;
+  }
   const detailButton = event.target.closest("[data-match-detail]");
   if (detailButton) {
     loadMatchDetails(detailButton.dataset.matchDetail);
@@ -6990,10 +7280,46 @@ elements.detailContent.addEventListener("click", (event) => {
     openPlayerDetails(playerButton);
     return;
   }
+  const watchOpenBtn = event.target.closest("[data-watch-open-tab]");
+  if (watchOpenBtn) {
+    const match = state.matches.find((item) => item.id === state.detailMatchId);
+    state.detailTab = "watch";
+    renderMatchDetails();
+    if (match) loadMatchWatch(match);
+    return;
+  }
+  const watchPlayBtn = event.target.closest("[data-watch-play]");
+  if (watchPlayBtn) {
+    state.activeWatchPlaying = true;
+    renderMatchDetails();
+    return;
+  }
+  const watchPickBtn = event.target.closest("[data-watch-pick]");
+  if (watchPickBtn) {
+    const match = state.matches.find((item) => item.id === state.detailMatchId);
+    if (match) {
+      const watchData = state.matchWatchCache.get(getMatchWatchKey(match)) || null;
+      const unified = getUnifiedMatchWatchVideos(state.detailData || {}, match, watchData);
+      const rail = watchPickBtn.dataset.watchRail === "watchalongs" ? unified.watchalongs : unified.highlights;
+      const picked = rail[Number(watchPickBtn.dataset.watchPick)];
+      if (picked) {
+        state.activeWatchVideo = picked;
+        state.activeWatchPlaying = true;
+        renderMatchDetails();
+        const theater = elements.detailContent.querySelector(".watch-theater");
+        if (theater) theater.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+    return;
+  }
   const tab = event.target.closest("[data-detail-tab]");
   if (!tab) return;
   state.detailTab = tab.dataset.detailTab;
   renderMatchDetails();
+  if (state.detailTab === "watch") {
+    const match = state.matches.find((item) => item.id === state.detailMatchId);
+    if (match) loadMatchWatch(match);
+  }
 });
 
 if (elements.lineupsMatchPicker) {

@@ -998,6 +998,286 @@ async function recordSiteVisit() {
   }
 }
 
+const ANNOUNCEMENT_SHOWCASE_SLIDES = [
+  {
+    tag: "DOMAIN LAUNCH",
+    tone: "sky",
+    text: "Big news: 90+minutes is getting its own official domain very soon — bookmark us and stay tuned!",
+    ctaLabel: "Explore Stats →",
+    ctaPage: "stats"
+  },
+  {
+    tag: "TRANSFERS & UCL",
+    tone: "amber",
+    text: "Champions League matches, live stats & January Transfer Window rumours are live — open any club's Rumours & Injuries tab!",
+    ctaLabel: "Live Scores →",
+    ctaPage: "scores"
+  },
+  {
+    tag: "SPONSOR US",
+    tone: "violet",
+    text: "Want your brand featured at the top of 90+minutes? Reach football fans every day on our top banner!",
+    ctaLabel: "Sponsor Us ↗",
+    ctaHref: "sponsor.html"
+  }
+];
+
+const ANNOUNCEMENT_DISMISS_KEY = "90m-announcement-dismissed";
+const ANNOUNCEMENT_ROTATE_MS = 6500;
+const announcementState = {
+  slides: [],
+  index: 0,
+  timerId: null,
+  paused: false,
+  key: "",
+  showSlide: null
+};
+
+function stopAnnouncementRotation() {
+  if (announcementState.timerId !== null) {
+    window.clearInterval(announcementState.timerId);
+    announcementState.timerId = null;
+  }
+}
+
+function startAnnouncementRotation() {
+  stopAnnouncementRotation();
+  if (announcementState.paused || announcementState.slides.length <= 1) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  announcementState.timerId = window.setInterval(() => {
+    if (announcementState.paused || typeof announcementState.showSlide !== "function") return;
+    announcementState.showSlide(announcementState.index + 1, true);
+  }, ANNOUNCEMENT_ROTATE_MS);
+}
+
+function buildAnnouncementSlides(rawAnnouncement) {
+  const trimmed = typeof rawAnnouncement === "string" ? rawAnnouncement.trim() : "";
+  if (!trimmed) return [];
+  const seen = new Set();
+  const slides = [];
+  trimmed.split("|").forEach((part) => {
+    const text = part.trim();
+    if (!text) return;
+    const key = text.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    slides.push({
+      tag: "NEW UPDATE",
+      tone: "emerald",
+      text,
+      ctaLabel: "Explore History →",
+      ctaPage: "history"
+    });
+  });
+  ANNOUNCEMENT_SHOWCASE_SLIDES.forEach((slide) => {
+    const key = slide.text.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    slides.push(slide);
+  });
+  return slides;
+}
+
+function renderAnnouncementBanner(rawAnnouncement) {
+  const container = elements.siteAnnouncement;
+  if (!container) return;
+  stopAnnouncementRotation();
+
+  const normalized = typeof rawAnnouncement === "string" ? rawAnnouncement.trim() : "";
+  const slides = buildAnnouncementSlides(normalized);
+  if (!slides.length) {
+    announcementState.slides = [];
+    announcementState.index = 0;
+    announcementState.key = "";
+    announcementState.showSlide = null;
+    container.replaceChildren();
+    container.hidden = true;
+    return;
+  }
+
+  let dismissedValue = "";
+  try {
+    dismissedValue = window.sessionStorage.getItem(ANNOUNCEMENT_DISMISS_KEY) || "";
+  } catch {}
+  if (dismissedValue === normalized) {
+    announcementState.slides = [];
+    announcementState.showSlide = null;
+    container.replaceChildren();
+    container.hidden = true;
+    return;
+  }
+
+  announcementState.slides = slides;
+  announcementState.index = 0;
+  announcementState.key = normalized;
+  announcementState.paused = false;
+
+  const inner = document.createElement("div");
+  inner.className = "site-announcement__inner";
+
+  const main = document.createElement("div");
+  main.className = "site-announcement__main";
+
+  const badge = document.createElement("span");
+  badge.className = "site-announcement__badge";
+  const dot = document.createElement("span");
+  dot.className = "site-announcement__dot";
+  dot.setAttribute("aria-hidden", "true");
+  const tag = document.createElement("span");
+  tag.className = "site-announcement__tag";
+  badge.append(dot, tag);
+
+  const textEl = document.createElement("p");
+  textEl.className = "site-announcement__text";
+  main.append(badge, textEl);
+
+  const actions = document.createElement("div");
+  actions.className = "site-announcement__actions";
+
+  const ctaSlot = document.createElement("span");
+  ctaSlot.className = "site-announcement__cta-slot";
+  actions.append(ctaSlot);
+
+  const dotButtons = [];
+  if (slides.length > 1) {
+    const nav = document.createElement("div");
+    nav.className = "site-announcement__nav";
+
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "site-announcement__arrow";
+    prevBtn.setAttribute("aria-label", "Previous announcement");
+    prevBtn.textContent = "‹";
+    prevBtn.addEventListener("click", () => {
+      showSlide(announcementState.index - 1, true);
+      startAnnouncementRotation();
+    });
+
+    const dotsWrap = document.createElement("div");
+    dotsWrap.className = "site-announcement__dots";
+    dotsWrap.setAttribute("role", "tablist");
+    dotsWrap.setAttribute("aria-label", "Announcements");
+
+    slides.forEach((_, idx) => {
+      const dotBtn = document.createElement("button");
+      dotBtn.type = "button";
+      dotBtn.className = "site-announcement__dot-btn";
+      dotBtn.setAttribute("role", "tab");
+      dotBtn.setAttribute("aria-label", `Announcement ${idx + 1} of ${slides.length}`);
+      dotBtn.addEventListener("click", () => {
+        showSlide(idx, true);
+        startAnnouncementRotation();
+      });
+      dotButtons.push(dotBtn);
+      dotsWrap.append(dotBtn);
+    });
+
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "site-announcement__arrow";
+    nextBtn.setAttribute("aria-label", "Next announcement");
+    nextBtn.textContent = "›";
+    nextBtn.addEventListener("click", () => {
+      showSlide(announcementState.index + 1, true);
+      startAnnouncementRotation();
+    });
+
+    nav.append(prevBtn, dotsWrap, nextBtn);
+    actions.append(nav);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "site-announcement__close";
+  closeBtn.setAttribute("aria-label", "Dismiss announcement");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", () => {
+    try {
+      window.sessionStorage.setItem(ANNOUNCEMENT_DISMISS_KEY, normalized);
+    } catch {}
+    stopAnnouncementRotation();
+    announcementState.showSlide = null;
+    container.hidden = true;
+  });
+  actions.append(closeBtn);
+
+  inner.append(main, actions);
+  container.replaceChildren(inner);
+  container.hidden = false;
+
+  function showSlide(nextIndex, animate) {
+    const total = announcementState.slides.length;
+    if (!total) return;
+    const wrapped = ((nextIndex % total) + total) % total;
+    const slide = announcementState.slides[wrapped];
+    announcementState.index = wrapped;
+    container.dataset.tone = slide.tone || "emerald";
+    tag.textContent = slide.tag || "UPDATE";
+    textEl.textContent = slide.text;
+
+    ctaSlot.replaceChildren();
+    if (slide.ctaHref) {
+      const link = document.createElement("a");
+      link.className = "site-announcement__cta";
+      link.href = slide.ctaHref;
+      link.textContent = slide.ctaLabel;
+      ctaSlot.append(link);
+    } else if (slide.ctaPage) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "site-announcement__cta";
+      btn.textContent = slide.ctaLabel;
+      btn.addEventListener("click", () => {
+        state.detailMatchId = null;
+        state.detailRequest += 1;
+        state.teamDetail = null;
+        history.replaceState(null, "", `#${slide.ctaPage}`);
+        selectPage(slide.ctaPage);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+      ctaSlot.append(btn);
+    }
+
+    dotButtons.forEach((btn, idx) => {
+      const active = idx === wrapped;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+
+    if (animate) {
+      textEl.classList.remove("is-entering");
+      void textEl.offsetWidth;
+      textEl.classList.add("is-entering");
+    }
+  }
+
+  announcementState.showSlide = showSlide;
+
+  if (container.dataset.announcementBound !== "true") {
+    container.dataset.announcementBound = "true";
+    container.addEventListener("mouseenter", () => {
+      announcementState.paused = true;
+      stopAnnouncementRotation();
+    });
+    container.addEventListener("mouseleave", () => {
+      announcementState.paused = false;
+      startAnnouncementRotation();
+    });
+    container.addEventListener("focusin", () => {
+      announcementState.paused = true;
+      stopAnnouncementRotation();
+    });
+    container.addEventListener("focusout", (event) => {
+      if (container.contains(event.relatedTarget)) return;
+      announcementState.paused = false;
+      startAnnouncementRotation();
+    });
+  }
+
+  showSlide(0, false);
+  startAnnouncementRotation();
+}
+
 function applySiteSettings(settings) {
   if (!settings || typeof settings !== "object") return;
   const brandName = typeof settings.brand_name === "string" ? settings.brand_name.trim() : "";
@@ -1009,9 +1289,7 @@ function applySiteSettings(settings) {
   }
 
   if (elements.siteAnnouncement && typeof settings.announcement === "string") {
-    const announcement = settings.announcement.trim();
-    elements.siteAnnouncement.textContent = announcement;
-    elements.siteAnnouncement.hidden = !announcement;
+    renderAnnouncementBanner(settings.announcement);
   }
 
   if (Array.isArray(settings.featured_competitions)) {

@@ -1251,7 +1251,15 @@ function generateClubChatReply(d, rawMessage, history = [], wikiFacts = null) {
         : ppgNum >= 1.95 ? `With **${ppg} PPG** (${rankPhrase}), the setup is really clicking right now.`
           : `At **${ppg} PPG** (${rankPhrase}), there's a clear base to build on — consistency is the next jump.`)
       : `They currently sit ${rankPhrase}.`;
-    const spine = [topKeeper ? `**${topKeeper.name}** (GK)` : "", topAssister ? `**${topAssister.name}** (creator)` : "", topScorer ? `**${topScorer.name}** (finisher)` : ""].filter(Boolean).join(", ");
+    const spineParts = [];
+    if (topKeeper) spineParts.push(`**${topKeeper.name}** (GK)`);
+    if (topScorer && topAssister && normMatchText(topScorer.name) === normMatchText(topAssister.name)) {
+      spineParts.push(`**${topScorer.name}** (top scorer & creator)`);
+    } else {
+      if (topAssister) spineParts.push(`**${topAssister.name}** (creator)`);
+      if (topScorer) spineParts.push(`**${topScorer.name}** (finisher)`);
+    }
+    const spine = spineParts.join(", ");
     return `${wikiFacts && wikiFacts.manager ? `Head coach / manager: ${mgr}. ` : ""}${pressure}\n\nTactically, I'd line up in ${formation}${spine ? ` — building around ${spine}` : ""}.`;
   };
 
@@ -1633,3 +1641,7 @@ module.exports = async function aiAnalyst(req, res) {
   res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300");
   return res.status(200).json(result);
 };
+
+module.exports.generateClubChatReply = generateClubChatReply;
+module.exports.fetchClubWikiFacts = fetchClubWikiFacts;
+module.exports.WIKI_INTENT_RE = WIKI_INTENT_RE;

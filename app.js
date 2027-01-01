@@ -8083,7 +8083,10 @@ function renderClubAiChatMessagesHtml(session, teamName) {
     if (msg.role === "user") {
       return `<div class="ai-chat-bubble ai-chat-bubble--user">${formatAiChatText(msg.text)}</div>`;
     }
-    const badgeLabel = msg.engine === "gemini" ? "Gemini AI" : msg.engine === "openai" ? "OpenAI" : "90+ AI Scout";
+    const badgeLabel = msg.engine === "gemini" ? "Gemini AI"
+      : msg.engine === "groq" ? "Groq AI"
+        : msg.engine === "openai" ? "OpenAI"
+          : "90+ AI Scout";
     return `<div class="ai-chat-bubble ai-chat-bubble--ai"><span class="ai-chat-bubble-label">${escapeHtml(badgeLabel)}</span>${formatAiChatText(msg.text)}</div>`;
   }).join("");
   const typing = session && session.loading
@@ -8169,17 +8172,15 @@ async function sendClubAiChatMessage(clubKey, rawText) {
     const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
     const athletes = ((entry.roster && Array.isArray(entry.roster.athletes)) ? entry.roster.athletes : []).map(parseAthleteSeasonStats);
     const clubPayload = buildClubAiPayload(state.teamDetail, entry, athletes);
-    const history = session.messages.slice(-11, -1).map((m) => ({ role: m.role, text: m.text }));
+    const history = session.messages.slice(-13, -1).map((m) => ({ role: m.role, text: m.text }));
 
-    const resp = await fetch("/api/ai-analyst", {
+    const resp = await fetch("/api/scout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        mode: "chat",
-        kind: "club",
-        data: clubPayload,
-        message: text,
-        history
+        clubData: clubPayload,
+        history,
+        message: text
       })
     });
     if (!resp.ok) throw new Error(`AI chat failed (${resp.status})`);

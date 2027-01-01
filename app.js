@@ -7296,6 +7296,21 @@ if (elements.teamDetailContent) {
     if (input) input.value = "";
     sendClubAiChatMessage(chatForm.dataset.aiChatForm, text);
   });
+
+  elements.teamDetailContent.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp") return;
+    const input = event.target.closest(".ai-chat-input");
+    if (!input || input.value.trim()) return;
+    const form = input.closest("[data-ai-chat-form]");
+    if (!form) return;
+    const session = state.aiChatByClub.get(form.dataset.aiChatForm);
+    if (!session || !Array.isArray(session.messages)) return;
+    const lastUser = [...session.messages].reverse().find((m) => m.role === "user");
+    if (lastUser) {
+      event.preventDefault();
+      input.value = lastUser.text;
+    }
+  });
 }
 
 elements.detailContent.addEventListener("click", (event) => {
@@ -8028,9 +8043,9 @@ async function openGlobalPlayerDialog(item) {
    ------------------------------------------------------------------------- */
 const DEFAULT_CLUB_CHAT_PROMPTS = [
   "Why are they in this situation?",
+  "Rate their season out of 10",
   "Who should they sign?",
-  "Preview their next match",
-  "Home vs away form?"
+  "Who is their manager?"
 ];
 
 function getClubChatSession(clubKey, teamName) {
@@ -8104,7 +8119,7 @@ function renderClubAiChatHtml(clubKey, teamName, session) {
         ${renderClubAiChatSuggestionsHtml(clubKey, session)}
       </div>
       <form class="ai-chat-form" data-ai-chat-form="${escapeHtml(clubKey)}">
-        <input class="ai-chat-input" type="text" maxlength="300" placeholder="Ask about ${escapeHtml(teamName || "this club")} — players, tactics, transfers…" autocomplete="off" aria-label="Ask AI Scout about ${escapeHtml(teamName || "this club")}"${disabled}>
+        <input class="ai-chat-input" type="text" maxlength="300" placeholder="Ask anything about ${escapeHtml(teamName || "this club")} — rivals, tactics, players, manager, transfers…" autocomplete="off" aria-label="Ask AI Scout about ${escapeHtml(teamName || "this club")}"${disabled}>
         <button class="ai-chat-send" type="submit"${disabled}>${session && session.loading ? "…" : "Send ↗"}</button>
       </form>
     </div>
@@ -8360,6 +8375,29 @@ function buildClubAiPayload(detail, entry, athletes) {
     topScorer: topScorer && topScorer.goals > 0 ? { name: topScorer.name, goals: topScorer.goals } : null,
     topAssister: topAssister && topAssister.assists > 0 ? { name: topAssister.name, assists: topAssister.assists } : null,
     topKeeper: topKeeper && topKeeper.saves > 0 ? { name: topKeeper.name, saves: topKeeper.saves } : null,
+    venue: (entry.team && entry.team.venue && entry.team.venue.fullName) || "",
+    leagueTable: sortedByRank.slice(0, 24).map((r) => ({
+      name: r.team || r.name || "",
+      rank: Number(r.rank) || null,
+      played: Number(r.played) || 0,
+      points: Number(r.points) || 0,
+      gd: String(r.goalDifference ?? ""),
+      gf: r.goalsFor != null ? Number(r.goalsFor) : null,
+      ga: r.goalsAgainst != null ? Number(r.goalsAgainst) : null
+    })),
+    squad: [...athletes]
+      .sort((a, b) => (b.goals * 3 + b.assists * 2 + b.appearances) - (a.goals * 3 + a.assists * 2 + a.appearances))
+      .slice(0, 35)
+      .map((a) => ({
+        name: a.name || "",
+        position: a.position || a.group || "",
+        group: a.group || "",
+        age: Number.isFinite(a.age) ? a.age : null,
+        appearances: Number(a.appearances) || 0,
+        goals: Number(a.goals) || 0,
+        assists: Number(a.assists) || 0,
+        saves: Number(a.saves) || 0
+      })),
     keyPlayers: [...athletes]
       .sort((a, b) => (b.goals * 3 + b.assists * 2 + b.appearances) - (a.goals * 3 + a.assists * 2 + a.appearances))
       .slice(0, 10)

@@ -1,7 +1,41 @@
 const CACHE = new Map();
 const MAX_CACHE_ENTRIES = 200;
 const CACHE_TTL_MS = 10 * 60 * 1000;
-const MAX_BODY_BYTES = 48 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
+const WIKI_CACHE = new Map();
+const MAX_WIKI_CACHE = 100;
+const WIKI_TTL_MS = 6 * 60 * 60 * 1000;
+const WIKI_UA = "90PlusMinutes/1.0 (https://peckins1st-2nd-project.vercel.app; peckinssmart@gmail.com)";
+
+const CLUB_ALIAS_MAP = {
+  "manchester united": ["man united", "man utd", "mufc", "united"],
+  "manchester city": ["man city", "mcfc"],
+  "tottenham hotspur": ["tottenham", "spurs"],
+  "nottingham forest": ["nottm forest", "nottingham", "forest"],
+  "wolverhampton wanderers": ["wolves", "wolverhampton"],
+  "brighton & hove albion": ["brighton", "seagulls"],
+  "brighton and hove albion": ["brighton", "seagulls"],
+  "west ham united": ["west ham", "hammers"],
+  "newcastle united": ["newcastle", "magpies"],
+  "aston villa": ["villa"],
+  "crystal palace": ["palace", "c palace"],
+  "afc bournemouth": ["bournemouth", "cherries"],
+  "leicester city": ["leicester", "foxes"],
+  "ipswich town": ["ipswich"],
+  "sheffield united": ["sheffield utd", "sheffield"],
+  "paris saint-germain": ["psg", "paris sg", "paris"],
+  "fc barcelona": ["barca", "barcelona"],
+  "barcelona": ["barca"],
+  "real madrid": ["real"],
+  "atletico madrid": ["atletico", "atleti"],
+  "bayern munich": ["bayern"],
+  "borussia dortmund": ["dortmund", "bvb"],
+  "juventus": ["juve"],
+  "internazionale": ["inter", "inter milan"],
+  "ac milan": ["milan"]
+};
+
+const WIKI_INTENT_RE = /\b(manager\w*|coach\w*|boss|gaffer|sack\w*|fire\w*|stadium\w*|ground\w*|capacity|arena|history|troph\w*|honours?|honors?|championship\w*|won\b|founded|owners?|owned|nickname\w*|legends?|about|who are|tell me about)\b/i;
 
 function trimCache() {
   while (CACHE.size > MAX_CACHE_ENTRIES) {
@@ -727,7 +761,8 @@ function sanitizeChatResponse(raw) {
 async function tryExternalLlmChat(kind, data, message, history) {
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
-  if (!geminiKey && !openaiKey) return null;
+  const groqKey = process.env.GROQ_API_KEY;
+  if (!geminiKey && !openaiKey && !groqKey) return null;
 
   const prompt = buildChatPrompt(kind, data, message, history);
   const controller = new AbortController();
@@ -743,7 +778,7 @@ async function tryExternalLlmChat(kind, data, message, history) {
           signal: controller.signal,
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.55, maxOutputTokens: 900 }
+            generationConfig: { responseMimeType: "application/json", temperature: 0.65, maxOutputTokens: 900 }
           })
         }
       );
@@ -757,6 +792,30 @@ async function tryExternalLlmChat(kind, data, message, history) {
       return parsed ? { ...parsed, engine: "gemini" } : null;
     }
 
+    if (groqKey) {
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${groqKey}`
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          response_format: { type: "json_object" },
+          temperature: 0.65,
+          max_tokens: 900,
+          messages: [{ role: "user", content: prompt }]
+        })
+      });
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const text = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      if (!text) return null;
+      const parsed = sanitizeChatResponse(JSON.parse(text));
+      return parsed ? { ...parsed, engine: "groq" } : null;
+    }
+
     if (openaiKey) {
       const resp = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
@@ -768,7 +827,7 @@ async function tryExternalLlmChat(kind, data, message, history) {
         body: JSON.stringify({
           model: "gpt-4o-mini",
           response_format: { type: "json_object" },
-          temperature: 0.55,
+          temperature: 0.65,
           max_tokens: 900,
           messages: [{ role: "user", content: prompt }]
         })
@@ -788,6 +847,105 @@ async function tryExternalLlmChat(kind, data, message, history) {
   return null;
 }
 
+function cleanWikiValue(raw, isYear = false) {
+  if (!raw) return "";
+  let s = String(raw);
+  if (isYear) {
+    const ym = s.match(/\b(18\d{2}|19\d{2}|20\d{2})\b/);
+    return ym ? ym[1] : "";
+  }
+  s = s.replace(/<ref[\s\S]*?<\/ref>|<ref[^>]*\/>/gi, "");
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/<br\s*\/?>/gi, ", ");
+  s = s.replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1");
+  s = s.replace(/\{\{[^{}]*\}\}/g, "");
+  s = s.replace(/\{\{[^{}]*\}\}/g, "");
+  s = s.replace(/''+/g, "");
+  s = s.replace(/<[^>]+>/g, "");
+  s = s.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&");
+  s = s.replace(/\|.*$/, "");
+  s = s.replace(/^[,\s;:|]+|[,\s;:|]+$/g, "");
+  s = s.replace(/\s{2,}/g, " ").trim();
+  return s.slice(0, 140);
+}
+
+function parseWikiClubPage(page) {
+  if (!page || page.missing !== undefined) return null;
+  const wikitext = (page.revisions && page.revisions[0] && page.revisions[0].slots && page.revisions[0].slots.main && page.revisions[0].slots.main["*"]) || "";
+  const extract = String(page.extract || "").replace(/\s+/g, " ").trim();
+  if (/may refer to:/i.test(extract.slice(0, 120))) return null;
+
+  const grab = (keys, isYear = false) => {
+    const m = wikitext.match(new RegExp(`\\|\\s*(?:${keys})\\s*=\\s*([^\\n]+)`, "i"));
+    return m && m[1] ? cleanWikiValue(m[1], isYear) : "";
+  };
+
+  const sentences = extract.match(/[^.!?]+[.!?]+/g) || [];
+  const summary = sentences.slice(0, 3).join(" ").trim().slice(0, 520);
+
+  return {
+    title: page.title || "",
+    manager: grab("manager|head coach|head_coach|coach"),
+    ground: grab("ground|stadium"),
+    capacity: grab("capacity"),
+    founded: grab("founded", true),
+    owner: grab("owner|owners"),
+    nickname: grab("nickname|nicknames"),
+    summary
+  };
+}
+
+async function fetchClubWikiFacts(clubName) {
+  const cleanName = cleanStr(clubName, 80);
+  if (!cleanName) return null;
+  const cacheKey = normMatchText(cleanName);
+  const cached = WIKI_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const tryTitle = async (title) => {
+      const url = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|revisions&exintro=1&explaintext=1&rvprop=content&rvslots=main&rvsection=0&titles=${encodeURIComponent(title)}&redirects=1&format=json`;
+      const resp = await fetch(url, { headers: { "User-Agent": WIKI_UA }, signal: controller.signal });
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const pages = json && json.query && json.query.pages;
+      if (!pages) return null;
+      const page = Object.values(pages)[0];
+      return parseWikiClubPage(page);
+    };
+
+    let facts = await tryTitle(`${cleanName} F.C.`);
+    if (!facts || (!facts.manager && !facts.ground)) {
+      const direct = await tryTitle(cleanName);
+      if (direct && (direct.manager || direct.ground || !facts)) facts = direct;
+    }
+    if (!facts || (!facts.manager && !facts.ground)) {
+      const sUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(`${cleanName} football club`)}&srlimit=1&format=json`;
+      const sResp = await fetch(sUrl, { headers: { "User-Agent": WIKI_UA }, signal: controller.signal });
+      if (sResp.ok) {
+        const sJson = await sResp.json();
+        const hit = sJson && sJson.query && sJson.query.search && sJson.query.search[0];
+        if (hit && hit.title) {
+          const found = await tryTitle(hit.title);
+          if (found) facts = found;
+        }
+      }
+    }
+
+    if (facts) {
+      while (WIKI_CACHE.size >= MAX_WIKI_CACHE) WIKI_CACHE.delete(WIKI_CACHE.keys().next().value);
+      WIKI_CACHE.set(cacheKey, { data: facts, expiresAt: Date.now() + WIKI_TTL_MS });
+    }
+    return facts;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function normMatchText(value) {
   return String(value || "")
     .normalize("NFD")
@@ -796,7 +954,49 @@ function normMatchText(value) {
     .trim();
 }
 
-function generateClubChatReply(d, rawMessage, history = []) {
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function wordSet(text) {
+  const stop = new Set(["the", "and", "for", "with", "this", "that", "from", "have", "has", "their", "they", "them", "are", "was", "were", "but", "not", "you", "your", "just", "very", "more", "into", "over", "than", "also", "too", "about", "been", "all", "can", "will", "would", "could", "out", "now", "one", "two"]);
+  return new Set(
+    normMatchText(text)
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !stop.has(w))
+  );
+}
+
+function isDuplicateReply(candidate, history) {
+  const candWords = wordSet(candidate);
+  if (candWords.size < 6) return false;
+  const recentAi = (history || []).filter((m) => m.role === "assistant").slice(-10);
+  for (const prev of recentAi) {
+    const prevWords = wordSet(prev.text);
+    let overlap = 0;
+    for (const w of candWords) {
+      if (prevWords.has(w)) overlap += 1;
+    }
+    if (overlap / candWords.size > 0.55) return true;
+  }
+  return false;
+}
+
+function textMatchesClubName(q, clubName) {
+  const normClub = normMatchText(clubName);
+  if (!normClub || normClub.length < 3) return false;
+  if (q.includes(normClub)) return true;
+  for (const [canon, aliases] of Object.entries(CLUB_ALIAS_MAP)) {
+    if (normClub === canon || normClub.includes(canon) || canon.includes(normClub)) {
+      if (aliases.some((a) => new RegExp(`\\b${escapeRegExp(a)}\\b`).test(q))) return true;
+    }
+  }
+  const stop = new Set(["fc", "cf", "sc", "ac", "as", "afc", "united", "city", "town", "club", "athletic", "real", "de", "la", "and", "hove", "albion", "hotspur", "wanderers"]);
+  const tokens = normClub.split(/[^a-z0-9]+/).filter((t) => t.length >= 5 && !stop.has(t));
+  return tokens.some((t) => new RegExp(`\\b${escapeRegExp(t)}\\b`).test(q));
+}
+
+function generateClubChatReply(d, rawMessage, history = [], wikiFacts = null) {
   const name = cleanStr(d.name, 80) || "This club";
   const leagueName = cleanStr(d.leagueName, 80) || "the league";
   const rank = cleanNum(d.rank);
@@ -819,9 +1019,22 @@ function generateClubChatReply(d, rawMessage, history = []) {
   const squadSize = cleanNum(d.squadSize);
   const homeRec = cleanVenueRecord(d.homeRecord);
   const awayRec = cleanVenueRecord(d.awayRecord);
+  const venueName = cleanStr(d.venue, 90) || (wikiFacts && wikiFacts.ground) || "";
+
+  const leagueTable = Array.isArray(d.leagueTable)
+    ? d.leagueTable.slice(0, 24).map((r) => ({
+        name: cleanStr(r && r.name, 60),
+        rank: cleanNum(r && r.rank),
+        played: cleanNum(r && r.played, 0),
+        points: cleanNum(r && r.points, 0),
+        gd: cleanStr(r && r.gd, 12),
+        gf: cleanNum(r && r.gf),
+        ga: cleanNum(r && r.ga)
+      })).filter((r) => r.name)
+    : [];
 
   const recent = Array.isArray(d.recentResults)
-    ? d.recentResults.slice(-8).map((r) => ({
+    ? d.recentResults.slice(-10).map((r) => ({
         result: cleanStr(r && r.result, 1) || "•",
         teamScore: cleanNum(r && r.teamScore, 0),
         oppScore: cleanNum(r && r.oppScore, 0),
@@ -832,7 +1045,7 @@ function generateClubChatReply(d, rawMessage, history = []) {
     : [];
 
   const upcoming = Array.isArray(d.upcomingMatches)
-    ? d.upcomingMatches.slice(0, 3).map((m) => ({
+    ? d.upcomingMatches.slice(0, 5).map((m) => ({
         opponent: cleanStr(m && m.opponent, 55) || "Opponent",
         isHome: m && typeof m.isHome === "boolean" ? m.isHome : null,
         league: cleanStr(m && m.league, 55) || leagueName
@@ -849,20 +1062,20 @@ function generateClubChatReply(d, rawMessage, history = []) {
     ? { name: cleanStr(d.topKeeper.name, 60), saves: cleanNum(d.topKeeper.saves, 0) }
     : null;
 
-  const keyPlayers = Array.isArray(d.keyPlayers)
-    ? d.keyPlayers.slice(0, 12).map((p) => ({
-        name: cleanStr(p && p.name, 60),
-        position: cleanStr(p && p.position, 32),
-        age: cleanNum(p && p.age),
-        appearances: cleanNum(p && p.appearances, 0),
-        goals: cleanNum(p && p.goals, 0),
-        assists: cleanNum(p && p.assists, 0),
-        saves: cleanNum(p && p.saves, 0)
-      })).filter((p) => p.name)
-    : [];
+  const rawSquad = Array.isArray(d.squad) && d.squad.length ? d.squad : (Array.isArray(d.keyPlayers) ? d.keyPlayers : []);
+  const squad = rawSquad.slice(0, 35).map((p) => ({
+    name: cleanStr(p && p.name, 60),
+    position: cleanStr(p && p.position, 32),
+    group: cleanStr(p && p.group, 24),
+    age: cleanNum(p && p.age),
+    appearances: cleanNum(p && p.appearances, 0),
+    goals: cleanNum(p && p.goals, 0),
+    assists: cleanNum(p && p.assists, 0),
+    saves: cleanNum(p && p.saves, 0)
+  })).filter((p) => p.name);
 
   const injuries = Array.isArray(d.injuries)
-    ? d.injuries.slice(0, 8).map((inj) => ({
+    ? d.injuries.slice(0, 10).map((inj) => ({
         name: cleanStr(inj && inj.name, 60),
         injury: cleanStr(inj && inj.injury, 60) || "Injury",
         status: cleanStr(inj && inj.status, 32),
@@ -883,17 +1096,40 @@ function generateClubChatReply(d, rawMessage, history = []) {
     : (d.headline ? [cleanStr(d.headline, 150)] : []);
 
   const q = normMatchText(rawMessage);
+  const seasonGames = totalTeams && totalTeams >= 16 && totalTeams <= 24 ? (totalTeams - 1) * 2 : 38;
   const rankPhrase = rank ? `**${ordinal(rank)}**${totalTeams ? ` of ${totalTeams}` : ""} in ${leagueName}` : `in ${leagueName}`;
   const recPhrase = played > 0 ? `**${points} pts** (${wins}W–${draws}D–${losses}L from ${played} games${ppg ? `, **${ppg} PPG**` : ""})` : "their current campaign";
-
   const recW = recent.filter((r) => r.result === "W").length;
   const recD = recent.filter((r) => r.result === "D").length;
   const recL = recent.filter((r) => r.result === "L").length;
   const cleanSheetsRecent = recent.filter((r) => r.oppScore === 0).length;
   const homePpg = homeRec && homeRec.played ? (homeRec.wins * 3 + homeRec.draws) / homeRec.played : null;
   const awayPpg = awayRec && awayRec.played ? (awayRec.wins * 3 + awayRec.draws) / awayRec.played : null;
-
   const formatRecentList = (max = 5) => recent.slice(-max).map((r) => `${r.result} ${r.teamScore}-${r.oppScore} vs ${r.opponent}`).join(", ");
+  const gdNum = gd ? Number(gd.replace("+", "")) : (gf !== null && ga !== null ? gf - ga : 0);
+
+  // ---- Reusable smart answer builders ----
+  const buildRatingParagraph = () => {
+    const ppgScore = ppgNum !== null ? Math.min(10, Math.max(1, ppgNum * 3.8)) : 5.5;
+    const rankScore = rank && totalTeams ? Math.min(10, Math.max(1, 10.5 - ((rank - 1) / Math.max(1, totalTeams - 1)) * 9)) : 5.5;
+    const gdScore = played > 0 ? Math.min(10, Math.max(1, 5.5 + (gdNum / played) * 2.8)) : 5.5;
+    const formScore = recent.length ? Math.min(10, Math.max(1, ((recW * 3 + recD) / (recent.length * 3)) * 10)) : ppgScore;
+    const score = (ppgScore * 0.4 + rankScore * 0.25 + gdScore * 0.2 + formScore * 0.15);
+    const rounded = score.toFixed(1);
+    const grade = score >= 8.5 ? "A" : score >= 7.6 ? "A-" : score >= 6.8 ? "B+" : score >= 6.0 ? "B" : score >= 5.2 ? "C+" : score >= 4.4 ? "C" : score >= 3.6 ? "D+" : score >= 2.8 ? "D" : "F";
+    const verdict = score >= 7.5 ? "That's title-contender level consistency."
+      : score >= 6.0 ? "A solid, competitive season with upside to push higher."
+        : score >= 4.5 ? "Very uneven — flashes of quality, but too many dropped points."
+          : "Below club standards right now; big improvements are needed across the pitch.";
+    const biggestDrag = (gaPerGame !== null && Number(gaPerGame) >= 1.55)
+      ? `Conceding **${gaPerGame}/game** is the biggest anchor dragging the score down.`
+      : (gfPerGame !== null && Number(gfPerGame) <= 1.15)
+        ? `Scoring just **${gfPerGame}/game** is capping their ceiling.`
+        : (awayPpg !== null && homePpg !== null && homePpg - awayPpg >= 0.6)
+          ? `Their away form (**${awayPpg.toFixed(2)} PPG**) is holding them back the most.`
+          : `Consistency from week to week will decide if they climb into a higher tier.`;
+    return `I'd rate ${name}'s season **${rounded}/10 (Grade: ${grade})**. ${verdict}\n\nThat's based on ${rankPhrase}, **${ppg || "—"} PPG**, GD **${gd || "0"}**, and **${recW}W–${recD}D–${recL}L** over their last ${recent.length || 0} games. ${biggestDrag}`;
+  };
 
   const buildVenueParagraph = () => {
     if (!homeRec && !awayRec) return `I don't have a split home-and-away breakdown loaded yet for ${name}, though overall they sit ${rankPhrase} on ${recPhrase}.`;
@@ -903,262 +1139,410 @@ function generateClubChatReply(d, rawMessage, history = []) {
     let verdict = "";
     if (homePpg !== null && awayPpg !== null) {
       const diff = homePpg - awayPpg;
-      if (diff >= 0.65) verdict = ` That's a big gap — ${name} rely heavily on home advantage and drop points too often on the road.`;
-      else if (diff <= -0.4) verdict = ` Interestingly, ${name} have actually travelled better than they've performed at home lately.`;
-      else verdict = ` Their output is fairly balanced between home and away fixtures.`;
+      if (diff >= 0.65) verdict = ` Big contrast — ${name} are much stronger at home and drop far too many points on the road.`;
+      else if (diff <= -0.4) verdict = ` Surprisingly, ${name} have actually been tougher on the road than at home!`;
+      else verdict = ` Their output is fairly balanced between home and away.`;
     }
-    return `Here's ${name}'s venue split from recent completed games — ${parts.join(" vs ")}.${verdict}`;
+    return `${name}'s home vs away split — ${parts.join(" · ")}.${verdict}`;
   };
 
   const buildSituationParagraph = () => {
     const reasons = [];
     if (gfPerGame !== null && gaPerGame !== null) {
-      const gfp = Number(gfPerGame);
-      const gap = Number(gaPerGame);
-      if (gap >= 1.5) reasons.push(`conceding **${gaPerGame} goals per game** (${ga} total) has forced them to chase too many matches`);
-      else if (gap <= 1.0) reasons.push(`a mean defense allowing just **${gaPerGame} goals per game** keeps them competitive every week`);
-      if (gfp >= 1.85) reasons.push(`an attack firing at **${gfPerGame} goals per game** (${gf} total) drives their points total`);
-      else if (gfp <= 1.2) reasons.push(`scoring only **${gfPerGame} goals per game** (${gf} total) makes winning tight matches hard`);
+      const gfp = Number(gfPerGame), gap = Number(gaPerGame);
+      if (gap >= 1.5) reasons.push(`conceding **${gaPerGame} goals/game** (${ga} total) leaves them chasing games`);
+      else if (gap <= 1.0) reasons.push(`a sharp defense allowing just **${gaPerGame}/game** keeps them in every match`);
+      if (gfp >= 1.85) reasons.push(`an attack scoring **${gfPerGame}/game** (${gf} total) powers their results`);
+      else if (gfp <= 1.2) reasons.push(`scoring only **${gfPerGame}/game** (${gf} total) makes winning tight games tough`);
     }
     if (homePpg !== null && awayPpg !== null && Math.abs(homePpg - awayPpg) >= 0.55) {
       reasons.push(homePpg > awayPpg
-        ? `away form (**${awayPpg.toFixed(2)} PPG**) lags well behind home form (**${homePpg.toFixed(2)} PPG**)`
-        : `home results (**${homePpg.toFixed(2)} PPG**) have lagged behind strong road form (**${awayPpg.toFixed(2)} PPG**)`);
+        ? `away form (**${awayPpg.toFixed(2)} PPG**) lags well behind home (**${homePpg.toFixed(2)} PPG**)`
+        : `home form (**${homePpg.toFixed(2)} PPG**) trails strong away results (**${awayPpg.toFixed(2)} PPG**)`);
     }
-    if (injuries.length >= 3) {
-      reasons.push(`**${injuries.length} players** currently appear on the injury report, testing squad depth`);
-    }
+    if (injuries.length >= 3) reasons.push(`**${injuries.length} players** sit on the injury report, stretching depth`);
     const reasonText = reasons.length ? reasons.slice(0, 3).join("; ") : `their overall balance across attack and defense`;
-    const momentumText = recent.length
-      ? ` Over their last ${recent.length} games they've gone **${recW}W–${recD}D–${recL}L**.`
-      : "";
-    return `${name} sit ${rankPhrase} with ${recPhrase}. The biggest drivers behind their situation: ${reasonText}.${momentumText}`;
+    const momentum = recent.length ? ` Over their last ${recent.length} games: **${recW}W–${recD}D–${recL}L**.` : "";
+    return `${name} sit ${rankPhrase} with ${recPhrase}. The key drivers: ${reasonText}.${momentum}`;
   };
 
   const buildAttackParagraph = () => {
     const bits = [];
-    if (gf !== null && gfPerGame !== null) {
-      bits.push(`${name} have scored **${gf} goals** in ${played} league games (**${gfPerGame}/game**).`);
-    } else {
-      bits.push(`Full league goals-for totals aren't loaded yet for ${name}.`);
-    }
-    if (topScorer) bits.push(`**${topScorer.name}** leads the line with **${topScorer.goals} goals**`);
-    if (topAssister) bits.push(`and **${topAssister.name}** is their main creator (**${topAssister.assists} assists**).`);
-    else if (topScorer) bits[bits.length - 1] += ".";
-    const recentScored = recent.length ? recent.reduce((s, r) => s + r.teamScore, 0) : null;
-    if (recentScored !== null) {
+    if (gf !== null && gfPerGame !== null) bits.push(`${name} have scored **${gf} goals** in ${played} league games (**${gfPerGame}/game**).`);
+    if (topScorer) bits.push(`**${topScorer.name}** leads with **${topScorer.goals} goals**${topAssister ? ` and **${topAssister.name}** tops the assists (**${topAssister.assists}**).` : "."}`);
+    if (recent.length) {
+      const rs = recent.reduce((s, r) => s + r.teamScore, 0);
       const blanks = recent.filter((r) => r.teamScore === 0).length;
-      bits.push(`In their last ${recent.length} matches they scored **${recentScored} goals**${blanks ? ` (held scoreless ${blanks} time${blanks === 1 ? "" : "s"})` : " — scoring in every single one"}!`);
+      bits.push(`Last ${recent.length} games: **${rs} goals**${blanks ? ` (${blanks} blank${blanks === 1 ? "" : "s"})` : " — scored in every match"}!`);
     }
-    return bits.join(" ");
+    return bits.join(" ") || `Full attacking stats aren't loaded yet for ${name}.`;
   };
 
   const buildDefenseParagraph = () => {
     const bits = [];
-    if (ga !== null && gaPerGame !== null) {
-      bits.push(`${name} have conceded **${ga} goals** in ${played} league games (**${gaPerGame}/game**${gd ? `, GD ${gd}` : ""}).`);
-    } else {
-      bits.push(`Defensively, ${name}'s full league goals-against count isn't loaded yet.`);
-    }
+    if (ga !== null && gaPerGame !== null) bits.push(`${name} have conceded **${ga} goals** in ${played} league games (**${gaPerGame}/game**${gd ? `, GD ${gd}` : ""}).`);
     if (recent.length) {
-      const recentConceded = recent.reduce((s, r) => s + r.oppScore, 0);
-      bits.push(`Across the last ${recent.length} fixtures they allowed **${recentConceded} goals** with **${cleanSheetsRecent} clean sheet${cleanSheetsRecent === 1 ? "" : "s"}**.`);
+      const rc = recent.reduce((s, r) => s + r.oppScore, 0);
+      bits.push(`Over their last ${recent.length} matches they conceded **${rc}** with **${cleanSheetsRecent} clean sheet${cleanSheetsRecent === 1 ? "" : "s"}**.`);
     }
-    if (topKeeper) {
-      bits.push(`In goal, **${topKeeper.name}** has made **${topKeeper.saves} saves** this season.`);
-    }
-    return bits.join(" ");
+    if (topKeeper) bits.push(`**${topKeeper.name}** has racked up **${topKeeper.saves} saves** in goal.`);
+    return bits.join(" ") || `Full defensive stats aren't loaded yet for ${name}.`;
   };
 
   const buildFormParagraph = () => {
-    if (!recent.length) return `Recent completed results aren't loaded yet for ${name}. Overall they're ${rankPhrase} on ${recPhrase}.`;
-    const tone = recW >= Math.ceil(recent.length * 0.6) ? "hot momentum"
-      : recL >= Math.ceil(recent.length * 0.5) ? "a rough patch"
-        : "mixed, up-and-down form";
-    return `${name} are in **${tone}** — **${recW}W–${recD}D–${recL}L** across their last ${recent.length} games: ${formatRecentList(6)}.`;
+    if (!recent.length) return `Recent results aren't loaded yet for ${name} (currently ${rankPhrase}, ${recPhrase}).`;
+    const tone = recW >= Math.ceil(recent.length * 0.6) ? "hot momentum" : recL >= Math.ceil(recent.length * 0.5) ? "a tough slump" : "mixed form";
+    return `${name} are in **${tone}** — **${recW}W–${recD}D–${recL}L** over their last ${recent.length}: ${formatRecentList(6)}.`;
   };
 
   const buildNextMatchParagraph = () => {
-    if (!upcoming.length) return `There are no upcoming fixtures currently listed on ${name}'s schedule.`;
+    if (!upcoming.length) return `No upcoming matches are listed right now on ${name}'s schedule.`;
     const first = upcoming[0];
-    const venueWord = first.isHome === true ? "at home" : first.isHome === false ? "away" : "";
-    let lean = "Expect a competitive battle";
-    if (first.isHome === true && homePpg !== null && homePpg >= 1.9) lean = `With strong home form (${homePpg.toFixed(2)} PPG), ${name} will fancy taking all 3 points`;
-    else if (first.isHome === false && awayPpg !== null && awayPpg < 1.2) lean = `Because their away form has dipped (${awayPpg.toFixed(2)} PPG), they'll need a sharp defensive display to come away with a result`;
-    else if (recW >= Math.ceil(recent.length * 0.6) && recent.length >= 3) lean = `Riding strong recent form (${recW}W in ${recent.length}), ${name} carry real confidence into kickoff`;
-    const others = upcoming.slice(1).map((m) => `${m.opponent}${m.isHome === true ? " (H)" : m.isHome === false ? " (A)" : ""}`).join(", ");
-    return `${name}'s next match is against **${first.opponent}** ${venueWord ? `${venueWord} ` : ""}in ${first.league}. ${lean}.${others ? ` After that: ${others}.` : ""}`;
+    const vw = first.isHome === true ? "at home" : first.isHome === false ? "away" : "";
+    let lean = "Expect a tight contest";
+    if (first.isHome === true && homePpg !== null && homePpg >= 1.9) lean = `Strong home form (**${homePpg.toFixed(2)} PPG**) gives ${name} the edge`;
+    else if (first.isHome === false && awayPpg !== null && awayPpg < 1.2) lean = `Their shaky away record (**${awayPpg.toFixed(2)} PPG**) means they'll have to stay super disciplined`;
+    else if (recW >= Math.ceil(recent.length * 0.6) && recent.length >= 3) lean = `Coming off ${recW} wins in ${recent.length}, momentum is on their side`;
+    const others = upcoming.slice(1, 3).map((m) => `${m.opponent}${m.isHome === true ? " (H)" : m.isHome === false ? " (A)" : ""}`).join(", ");
+    return `Next up for ${name}: **${first.opponent}** ${vw ? `${vw} ` : ""}in ${first.league}. ${lean}.${others ? ` After that: ${others}.` : ""}`;
   };
 
   const buildTableParagraph = () => {
     const bits = [`${name} are ${rankPhrase} with ${recPhrase}.`];
-    if (ppgNum !== null && played > 0) {
-      const seasonGames = totalTeams && totalTeams >= 16 && totalTeams <= 24 ? (totalTeams - 1) * 2 : 38;
-      if (played < seasonGames) {
-        const proj = Math.round(ppgNum * seasonGames);
-        bits.push(`At their current pace, they're projecting roughly **${proj} points** over a ${seasonGames}-game season.`);
-      }
+    if (ppgNum !== null && played > 0 && played < seasonGames) {
+      bits.push(`Current pace projects **${Math.round(ppgNum * seasonGames)} pts** across ${seasonGames} games (${seasonGames - played} matches left).`);
     }
-    if (pointsToFirst !== null) {
-      bits.push(pointsToFirst === 0 ? `They are right at the **top of the table**!` : `They trail 1st place by **${pointsToFirst} point${pointsToFirst === 1 ? "" : "s"}**.`);
-    }
+    if (pointsToFirst !== null) bits.push(pointsToFirst === 0 ? `They lead the table!` : `They're **${pointsToFirst} pts** behind 1st place.`);
     if (pointsAboveDrop !== null && pointsAboveDrop <= 14) {
-      bits.push(pointsAboveDrop <= 0 ? `They're currently inside or level with the relegation danger zone — every point is huge.` : `They have a **${pointsAboveDrop}-point cushion** above the drop zone.`);
+      bits.push(pointsAboveDrop <= 0 ? `They're in or level with the drop zone — huge pressure!` : `Safety cushion: **${pointsAboveDrop} pts** above relegation.`);
     }
     return bits.join(" ");
   };
 
   const buildInjuriesParagraph = () => {
-    if (!injuries.length) {
-      return `I don't see any confirmed injuries loaded right now on ${name}'s live report — you can also pop over to the **Injuries** tab to refresh the latest fitness list.`;
-    }
-    const items = injuries.slice(0, 6).map((inj) => {
-      const detailParts = [inj.injury, inj.status, inj.returnDate ? `return: ${inj.returnDate}` : ""].filter(Boolean).join(" · ");
-      return `**${inj.name}** (${detailParts})`;
-    });
-    return `${name} currently have **${injuries.length} player${injuries.length === 1 ? "" : "s"}** listed on the fitness report: ${items.join(", ")}.`;
+    if (!injuries.length) return `No confirmed injuries are listed on ${name}'s live report right now — check the **Injuries** tab for the latest refresh.`;
+    const items = injuries.slice(0, 6).map((inj) => `**${inj.name}** (${[inj.injury, inj.status, inj.returnDate ? `return: ${inj.returnDate}` : ""].filter(Boolean).join(" · ")})`);
+    return `${name} have **${injuries.length} player${injuries.length === 1 ? "" : "s"}** on the fitness report: ${items.join(", ")}.`;
   };
 
   const buildTransfersParagraph = () => {
     const needs = [];
-    if (gfPerGame !== null && Number(gfPerGame) < 1.35) needs.push("a clinical **forward / finisher** to boost their goal output");
-    if (gaPerGame !== null && Number(gaPerGame) > 1.45) needs.push("a commanding **center-back or defensive midfielder** to tighten the backline");
-    if (!needs.length && (!topAssister || topAssister.assists < 5)) needs.push("an inventive **attacking midfielder or winger** to unlock deep blocks");
-    if (avgAge !== null && avgAge >= 28.0) needs.push(`younger legs to lower their **${avgAge}** average squad age`);
-    if (!needs.length) needs.push("high-quality **squad depth** across key spine positions to keep challenging on multiple fronts");
-
-    const recText = `Based on the numbers, ${name}'s smartest transfer priorities are ${needs.slice(0, 2).join(" and ")}.`;
+    if (gfPerGame !== null && Number(gfPerGame) < 1.35) needs.push("a clinical **striker/finisher**");
+    if (gaPerGame !== null && Number(gaPerGame) > 1.45) needs.push("a commanding **center-back or defensive midfielder**");
+    if (!needs.length && (!topAssister || topAssister.assists < 5)) needs.push("a creative **winger or #10**");
+    if (avgAge !== null && avgAge >= 28.0) needs.push(`younger energy (avg age is **${avgAge}**)`);
+    if (!needs.length) needs.push("quality **spine depth** to compete across competitions");
+    const recText = `Smartest transfer priorities for ${name}: ${needs.slice(0, 2).join(" and ")}.`;
     if (rumours.length) {
-      const list = rumours.slice(0, 3).map((r) => `“${r.title}”${r.tag ? ` (${r.tag})` : ""}`).join("; ");
-      return `${recText}\n\n**Latest club rumours:** ${list}.`;
+      return `${recText}\n\n**Latest rumours:** ${rumours.slice(0, 3).map((r) => `“${r.title}”`).join("; ")}.`;
     }
-    return `${recText} Check the **Rumours** tab for the latest transfer headlines around ${name}.`;
+    return `${recText} Peek at the **Rumours** tab for fresh transfer headlines.`;
   };
 
-  const buildSquadParagraph = () => {
+  const buildManagerAndTacticsParagraph = () => {
+    const mgr = wikiFacts && wikiFacts.manager ? `**${wikiFacts.manager}**` : `${name}'s manager`;
+    const formation = (gaPerGame !== null && Number(gaPerGame) >= 1.55)
+      ? `a compact **4-2-3-1** with a disciplined double pivot to shield the backline`
+      : (gfPerGame !== null && Number(gfPerGame) >= 1.85)
+        ? `an aggressive **4-3-3** to keep pressing high and feeding their attackers`
+        : `a balanced **4-2-3-1** that keeps midfield control while transitioning quickly`;
+    const pressure = ppgNum !== null
+      ? (ppgNum < 1.15 ? `With **${ppg} PPG** and sitting ${rankPhrase}, pressure is definitely mounting — tightening the defense and grabbing back-to-back wins is urgent.`
+        : ppgNum >= 1.95 ? `With **${ppg} PPG** (${rankPhrase}), the setup is really clicking right now.`
+          : `At **${ppg} PPG** (${rankPhrase}), there's a clear base to build on — consistency is the next jump.`)
+      : `They currently sit ${rankPhrase}.`;
+    const spine = [topKeeper ? `**${topKeeper.name}** (GK)` : "", topAssister ? `**${topAssister.name}** (creator)` : "", topScorer ? `**${topScorer.name}** (finisher)` : ""].filter(Boolean).join(", ");
+    return `${wikiFacts && wikiFacts.manager ? `Head coach / manager: ${mgr}. ` : ""}${pressure}\n\nTactically, I'd line up in ${formation}${spine ? ` — building around ${spine}` : ""}.`;
+  };
+
+  const buildWikiHistoryParagraph = () => {
+    if (!wikiFacts && !venueName) {
+      return `I couldn't grab ${name}'s full background card right now — try asking again in a second, or ask about their live stats, tactics, or squad!`;
+    }
+    const facts = [];
+    if (venueName) facts.push(`**Stadium:** ${venueName}${wikiFacts && wikiFacts.capacity ? ` (${wikiFacts.capacity})` : ""}`);
+    if (wikiFacts && wikiFacts.manager) facts.push(`**Manager:** ${wikiFacts.manager}`);
+    if (wikiFacts && wikiFacts.founded) facts.push(`**Founded:** ${wikiFacts.founded}`);
+    if (wikiFacts && wikiFacts.owner) facts.push(`**Ownership:** ${wikiFacts.owner}`);
+    if (wikiFacts && wikiFacts.nickname) facts.push(`**Nickname:** ${wikiFacts.nickname}`);
+    const header = facts.length ? facts.join(" · ") : "";
+    const intro = wikiFacts && wikiFacts.summary ? wikiFacts.summary : "";
+    return [header, intro].filter(Boolean).join("\n\n") || `${name} play at **${venueName}**.`;
+  };
+
+  const buildRivalCompareParagraph = (rival) => {
+    const myRank = rank || 99;
+    const rRank = rival.rank || 99;
+    const ptDiff = points - rival.points;
+    const ahead = ptDiff > 0 ? `${name} lead by **${ptDiff} pt${ptDiff === 1 ? "" : "s"}**`
+      : ptDiff < 0 ? `${rival.name} lead by **${Math.abs(ptDiff)} pt${Math.abs(ptDiff) === 1 ? "" : "s"}**`
+        : `They are **level on points** (${points} pts each)`;
+    const myStat = `${name}: **${ordinal(rank)}**, **${points} pts** (${played} GP, GD **${gd || "0"}**${gf !== null && ga !== null ? `, ${gf} GF / ${ga} GA` : ""})`;
+    const rStat = `${rival.name}: **${ordinal(rival.rank)}**, **${rival.points} pts** (${rival.played} GP, GD **${rival.gd || "0"}**${rival.gf !== null && rival.ga !== null ? `, ${rival.gf} GF / ${rival.ga} GA` : ""})`;
+    const verdict = myRank < rRank ? `${name} are having the stronger season so far.`
+      : myRank > rRank ? `${rival.name} clearly have the upper hand right now.`
+        : `It's neck-and-neck between the two!`;
+    return `**${name} vs ${rival.name} (live ${leagueName} table)** — ${ahead}.\n\n• ${myStat}\n• ${rStat}\n\n${verdict}`;
+  };
+
+  const buildSquadLeadersParagraph = () => {
     const bits = [];
-    if (squadSize || avgAge !== null) {
-      const profile = avgAge !== null ? (avgAge < 25 ? "a young, high-upside group" : avgAge > 27.5 ? "an experienced, battle-tested squad" : "a balanced prime-age squad") : "a full senior squad";
-      bits.push(`${name} carry ${squadSize ? `**${squadSize} players**` : "their roster"}${avgAge !== null ? ` with an average age of **${avgAge}**` : ""} (${profile}).`);
-    }
-    const leaders = [];
-    if (topScorer) leaders.push(`**${topScorer.name}** (${topScorer.goals} goals)`);
-    if (topAssister) leaders.push(`**${topAssister.name}** (${topAssister.assists} assists)`);
-    if (topKeeper) leaders.push(`**${topKeeper.name}** (${topKeeper.saves} saves)`);
-    if (leaders.length) bits.push(`Top performers so far: ${leaders.join(", ")}.`);
-    return bits.join(" ") || `${name}'s detailed squad leaders aren't loaded yet.`;
+    if (squadSize || avgAge !== null) bits.push(`${squadSize ? `**${squadSize} players**` : "Full squad"}${avgAge !== null ? `, avg age **${avgAge}**` : ""}.`);
+    const leaders = [
+      topScorer ? `**${topScorer.name}** (${topScorer.goals}G)` : "",
+      topAssister ? `**${topAssister.name}** (${topAssister.assists}A)` : "",
+      topKeeper ? `**${topKeeper.name}** (${topKeeper.saves} saves)` : ""
+    ].filter(Boolean);
+    if (leaders.length) bits.push(`Top performers: ${leaders.join(" · ")}.`);
+    const youngest = [...squad].filter((p) => Number.isFinite(p.age) && p.age > 0).sort((a, b) => a.age - b.age).slice(0, 3);
+    if (youngest.length) bits.push(`Youngest talents: ${youngest.map((p) => `${p.name} (${p.age})`).join(", ")}.`);
+    return bits.join(" ") || `Detailed squad leaders aren't loaded yet for ${name}.`;
   };
 
-  // Detect specific player mention from live squad / injuries
-  const matchedPlayers = [];
-  const seenNames = new Set();
-  const candidates = [
-    ...keyPlayers,
-    ...(topScorer ? [{ name: topScorer.name, goals: topScorer.goals, assists: 0, saves: 0, appearances: 0, position: "" }] : []),
-    ...(topAssister ? [{ name: topAssister.name, assists: topAssister.assists, goals: 0, saves: 0, appearances: 0, position: "" }] : []),
-    ...(topKeeper ? [{ name: topKeeper.name, saves: topKeeper.saves, goals: 0, assists: 0, appearances: 0, position: "Goalkeeper" }] : [])
-  ];
-  for (const p of candidates) {
-    const normName = normMatchText(p.name);
-    if (!normName || seenNames.has(normName)) continue;
-    const parts = normName.split(/\s+/).filter((t) => t.length >= 4);
+  const buildNeighbourRivalParagraph = () => {
+    if (!leagueTable.length || !rank) return null;
+    const above = leagueTable.find((r) => r.rank === rank - 1 && normMatchText(r.name) !== normMatchText(name));
+    const below = leagueTable.find((r) => r.rank === rank + 1 && normMatchText(r.name) !== normMatchText(name));
+    if (!above && !below) return null;
+    const parts = [];
+    if (above) parts.push(`Right above them: **${above.name}** (${ordinal(above.rank)}, ${above.points} pts — **${Math.max(0, above.points - points)} pt** gap)`);
+    if (below) parts.push(`Right behind them: **${below.name}** (${ordinal(below.rank)}, ${below.points} pts — **${Math.max(0, points - below.points)} pt** cushion)`);
+    return `In the ${leagueName} table race around ${name}: ${parts.join("; ")}.`;
+  };
+
+  // ---- Intent Resolution ----
+  const isGreeting = /^(hi|hello|hey|yo|sup|what's up|whats up|help|what can you do)\b/.test(q) && q.split(/\s+/).length <= 7;
+  const isThanks = /^(thanks|thank you|thx|ty|appreciate|cheers|cool|nice|awesome|fire|dope|bet|sick)\b/.test(q) && q.split(/\s+/).length <= 6;
+  const isBanter = /\b(cooked|washed|trash|awful|terrible|horrible|bad team|rubbish|mid|goat|insane|amazing|elite|love them|hate them|my fav\w*|favorite team|favourite team|best team|worst team|sacked|relegated lol|lads)\b/.test(q);
+  const isShortReaction = /^(yes|yeah|yep|yup|no|nah|nope|really|no way|fr|for real|true|false|agree|disagree|lol|lmao|haha|wow|crazy|wild|damn|oof|bruh|dang|oh|ok|okay)\W*$/.test(q);
+
+  // Detect rival club in leagueTable
+  const mentionedRival = leagueTable.find((r) => normMatchText(r.name) !== normMatchText(name) && textMatchesClubName(q, r.name)) || null;
+  // Detect opponent from recent or upcoming matches
+  const matchedRecent = recent.find((r) => textMatchesClubName(q, r.opponent)) || null;
+  const matchedUpcoming = upcoming.find((m) => textMatchesClubName(q, m.opponent)) || null;
+  // Detect specific player in full squad / injuries
+  const matchedPlayer = squad.find((p) => {
+    const nn = normMatchText(p.name);
+    if (!nn) return false;
+    if (q.includes(nn)) return true;
+    const parts = nn.split(/\s+/).filter((t) => t.length >= 4);
     const last = parts.length ? parts[parts.length - 1] : "";
-    if (q.includes(normName) || (last && new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(q))) {
-      seenNames.add(normName);
-      matchedPlayers.push(p);
-    }
-  }
+    if (last && new RegExp(`\\b${escapeRegExp(last)}\\b`).test(q)) return true;
+    return false;
+  }) || null;
   const matchedInjury = injuries.find((inj) => {
-    const norm = normMatchText(inj.name);
-    const parts = norm.split(/\s+/).filter((t) => t.length >= 4);
+    const nn = normMatchText(inj.name);
+    if (!nn) return false;
+    if (q.includes(nn)) return true;
+    const parts = nn.split(/\s+/).filter((t) => t.length >= 4);
     const last = parts.length ? parts[parts.length - 1] : "";
-    return q.includes(norm) || (last && new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(q));
-  });
+    return Boolean(last && new RegExp(`\\b${escapeRegExp(last)}\\b`).test(q));
+  }) || null;
 
   const paragraphs = [];
-  const isGreeting = /^(hi|hello|hey|yo|sup|what can you do|help)\b/.test(q) && q.split(/\s+/).length <= 6;
 
   if (isGreeting) {
-    paragraphs.push(`Hey! I'm the **90+ AI Scout** for **${name}**. They're currently ${rankPhrase} on ${recPhrase}. Ask me anything — their situation, attack, defense, injuries, transfer rumours, specific players, or next match!`);
-  } else if (matchedPlayers.length || matchedInjury) {
-    if (matchedPlayers.length) {
-      const p = matchedPlayers[0];
-      const statBits = [];
-      if (p.appearances) statBits.push(`**${p.appearances} apps**`);
-      if (p.goals) statBits.push(`**${p.goals} goals**`);
-      if (p.assists) statBits.push(`**${p.assists} assists**`);
-      if (p.saves) statBits.push(`**${p.saves} saves**`);
-      const bio = [p.position, p.age ? `age ${p.age}` : ""].filter(Boolean).join(", ");
-      paragraphs.push(`**${p.name}**${bio ? ` (${bio})` : ""}: ${statBits.length ? statBits.join(" · ") : "currently part of the active squad"}.`);
+    paragraphs.push(`Hey! I'm the **90+ AI Scout** for **${name}** (${rankPhrase}, ${recPhrase}). Ask me anything — compare rivals, rate their season, ask about **${wikiFacts && wikiFacts.manager ? wikiFacts.manager : "the manager"}**, tactics, injuries, transfer rumours, stadium, or any player!`);
+  } else if (isThanks) {
+    paragraphs.push(`Anytime! I'm always here for live **${name}** intel. Want to check how they compare to a rival, rate their season out of 10, or inspect any player in the squad?`);
+  } else if (isBanter && !mentionedRival && !matchedPlayer) {
+    if (/\b(cooked|washed|trash|awful|terrible|horrible|bad team|rubbish|worst)\b/.test(q)) {
+      const verdict = ppgNum !== null && ppgNum < 1.05
+        ? `Honestly… the numbers are pretty rough right now! **${ppg} PPG** and ${rankPhrase} with **${gaPerGame || "?"} goals conceded/game** is ugly. Still, ${upcoming.length ? `a big run starting vs **${upcoming[0].opponent}**` : "a stronger run of form"} can turn the mood fast.`
+        : ppgNum !== null && ppgNum < 1.5
+          ? `Not fully cooked — more like **inconsistent**! Sitting ${rankPhrase} (**${ppg} PPG**) hurts expectations, especially if you're hoping for Europe, so they need a winning streak soon.`
+          : `Definitely NOT cooked! They're ${rankPhrase} on **${points} pts** (${ppg} PPG) — that's actually a pretty strong return.`;
+      paragraphs.push(verdict);
+    } else if (/\b(fav\w*|love them|goat|elite|amazing|best team|insane)\b/.test(q)) {
+      paragraphs.push(`Love the passion! ${name} have one of the biggest followings in football — right now they're ${rankPhrase} on ${recPhrase}${topScorer ? `, led by **${topScorer.name}** (${topScorer.goals} goals)` : ""}. Stick with them through the highs and lows!`);
+    } else if (/\b(hate them)\b/.test(q)) {
+      paragraphs.push(`Haha fair enough — rivalries make football fun! Statistically, ${name} are ${rankPhrase} right now with ${recPhrase}.`);
+    } else {
+      paragraphs.push(`Right now I'd say ${name} are **${ppgNum !== null && ppgNum >= 1.85 ? "legitimately strong" : ppgNum !== null && ppgNum < 1.15 ? "struggling badly" : "very mid-table/inconsistent"}** — ${rankPhrase} on ${recPhrase}. Want me to rate their season out of 10?`);
+    }
+  } else if (mentionedRival) {
+    paragraphs.push(buildRivalCompareParagraph(mentionedRival));
+  } else if (matchedRecent || matchedUpcoming) {
+    if (matchedRecent) {
+      const outcomeWord = matchedRecent.result === "W" ? "beat" : matchedRecent.result === "L" ? "lost to" : "drew with";
+      const vw = matchedRecent.isHome === true ? "at home" : matchedRecent.isHome === false ? "away" : "";
+      const context = matchedRecent.result === "L" && gaPerGame && Number(gaPerGame) >= 1.45
+        ? ` Conceding **${matchedRecent.oppScore}** fits their wider pattern of allowing **${gaPerGame} goals/game** this season.`
+        : matchedRecent.result === "W" && matchedRecent.oppScore === 0
+          ? ` Keeping a clean sheet against **${matchedRecent.opponent}** was a huge boost given their overall defensive numbers.`
+          : ` That result is part of their **${recW}W–${recD}D–${recL}L** recent stretch.`;
+      paragraphs.push(`${name} **${outcomeWord} ${matchedRecent.opponent}** **${matchedRecent.teamScore}–${matchedRecent.oppScore}** ${vw ? `${vw} ` : ""}${matchedRecent.league ? `in ${matchedRecent.league}` : ""}.${context}`);
+    }
+    if (matchedUpcoming) {
+      const vw = matchedUpcoming.isHome === true ? "at home" : matchedUpcoming.isHome === false ? "away" : "";
+      const rivalRow = leagueTable.find((r) => textMatchesClubName(normMatchText(matchedUpcoming.opponent), r.name));
+      const rInfo = rivalRow ? ` (${rivalRow.name} sit ${ordinal(rivalRow.rank)} on ${rivalRow.points} pts)` : "";
+      paragraphs.push(`They also face **${matchedUpcoming.opponent}** ${vw ? `${vw} ` : ""}in ${matchedUpcoming.league}${rInfo}.`);
+    }
+  } else if (matchedPlayer || matchedInjury) {
+    if (matchedPlayer) {
+      const stats = [
+        matchedPlayer.appearances ? `**${matchedPlayer.appearances} apps**` : "",
+        matchedPlayer.goals ? `**${matchedPlayer.goals} goals**` : "",
+        matchedPlayer.assists ? `**${matchedPlayer.assists} assists**` : "",
+        matchedPlayer.saves ? `**${matchedPlayer.saves} saves**` : ""
+      ].filter(Boolean);
+      const bio = [matchedPlayer.position, matchedPlayer.age ? `age ${matchedPlayer.age}` : ""].filter(Boolean).join(", ");
+      const tag = (matchedPlayer.goals >= 6 || matchedPlayer.assists >= 5) ? "One of the main difference-makers in this squad!"
+        : matchedPlayer.saves >= 25 ? "A busy shot-stopper keeping them in games."
+          : matchedPlayer.age && matchedPlayer.age <= 21 ? "An exciting young talent developing inside the senior group."
+            : "A key part of the squad rotation.";
+      paragraphs.push(`**${matchedPlayer.name}**${bio ? ` (${bio})` : ""}: ${stats.length ? stats.join(" · ") : "active squad member"}. ${tag}`);
     }
     if (matchedInjury) {
       paragraphs.push(`**Fitness update:** ${matchedInjury.name} is listed with **${matchedInjury.injury}**${matchedInjury.status ? ` (${matchedInjury.status})` : ""}${matchedInjury.returnDate ? ` — expected return: ${matchedInjury.returnDate}` : ""}.`);
     }
-  } else {
-    const isFollowUp = /^(more|deeper|explain|elaborate|why\??|tell me more|go deeper|continue)\b/.test(q);
-    if (isFollowUp && history.length) {
-      paragraphs.push(buildVenueParagraph());
-      paragraphs.push(buildTransfersParagraph());
+  } else if (/\b(rate|rating|out of 10|\/10|grade|score their season|how good are|how bad are)\b/.test(q)) {
+    paragraphs.push(buildRatingParagraph());
+  } else if (/\b(manager\w*|coach\w*|boss|gaffer|sack\w*|fire\w*|formation\w*|tactic\w*|play\s*style|system|how do they play|lineup|starting xi|who should start)\b/.test(q)) {
+    paragraphs.push(buildManagerAndTacticsParagraph());
+  } else if (/\b(youngest|teenager\w*|wonderkid\w*|oldest|veteran\w*)\b/.test(q)) {
+    const withAge = squad.filter((p) => Number.isFinite(p.age) && p.age > 0);
+    if (!withAge.length) {
+      paragraphs.push(`Player ages aren't loaded yet for ${name} — try refreshing the club page or opening the **Squad** tab.`);
+    } else if (/\b(oldest|veteran\w*)\b/.test(q)) {
+      const oldest = [...withAge].sort((a, b) => b.age - a.age).slice(0, 4);
+      paragraphs.push(`The most experienced players in ${name}'s squad: ${oldest.map((p) => `**${p.name}** (${p.age}${p.position ? `, ${p.position}` : ""})`).join(", ")}.`);
     } else {
-      if (/\b(situation|wrong|problem\w*|struggl\w*|why are they|what happened|how are they doing|diagnos\w*|weakness\w*|strength\w*|good|bad)\b/.test(q)) {
-        paragraphs.push(buildSituationParagraph());
-      }
-      if (/\b(attack\w*|goal\w*|scor\w*|striker\w*|forward\w*|finishing|assist\w*|creat\w*|chances?|offen\w*)\b/.test(q)) {
-        paragraphs.push(buildAttackParagraph());
-      }
-      if (/\b(defen[cs]e|defensive|defender\w*|conced\w*|clean sheets?|keepers?|goalkeepers?|saves?|backline|leak\w*|solid|cb|center backs?)\b/.test(q)) {
-        paragraphs.push(buildDefenseParagraph());
-      }
-      if (/\b(form|recent\w*|last match|last game|streak\w*|momentum|lately|results?)\b/.test(q)) {
-        paragraphs.push(buildFormParagraph());
-      }
-      if (/\b(next|upcoming|fixtures?|schedule|predict\w*|win the next|beat|play next)\b/.test(q)) {
-        paragraphs.push(buildNextMatchParagraph());
-      }
-      if (/\b(title|league|top 4|top four|champions league|ucl|europe\w*|relegat\w*|drop|table|standings?|points?|finish|qualif\w*)\b/.test(q)) {
-        paragraphs.push(buildTableParagraph());
-      }
-      if (/\b(home|away|stadium|travel\w*|road)\b/.test(q)) {
-        paragraphs.push(buildVenueParagraph());
-      }
-      if (/\b(injur\w*|hurt|fit\w*|missing|availab\w*|out|doubt\w*|sidelin\w*|return\w*)\b/.test(q)) {
-        paragraphs.push(buildInjuriesParagraph());
-      }
-      if (/\b(transfer\w*|rumours?|rumors?|sign\w*|buy|sell|january|window|targets?|need\w*|recruit\w*)\b/.test(q)) {
-        paragraphs.push(buildTransfersParagraph());
-      }
-      if (/\b(squad|best player\w*|stars?|mvp|age|young\w*|old\w*|roster|depth|key player\w*)\b/.test(q)) {
-        paragraphs.push(buildSquadParagraph());
-      }
-      if (/\b(news|headlines?|story|stories|buzz|latest)\b/.test(q)) {
-        paragraphs.push(headlines.length
-          ? `**Latest headlines around ${name}:** ${headlines.slice(0, 3).map((h) => `“${h}”`).join(" · ")}.`
-          : `No fresh club headlines are loaded right now for ${name}.`);
-      }
+      const youngest = [...withAge].sort((a, b) => a.age - b.age).slice(0, 4);
+      paragraphs.push(`The youngest players in ${name}'s squad: ${youngest.map((p) => `**${p.name}** (${p.age}${p.position ? `, ${p.position}` : ""})`).join(", ")}.`);
+    }
+  } else if (/\b(midfield\w*|defender\w*|center back\w*|centre back\w*|fullback\w*|strikers?|forwards?|wingers?|goalkeepers?|keepers?)\b/.test(q) && !/\b(defen[cs]e|attack\w*|sign\w*|transfer\w*|buy)\b/.test(q)) {
+    const target = /\b(goalkeepers?|keepers?)\b/.test(q) ? "goalkeeper"
+      : /\b(defender\w*|center back\w*|centre back\w*|fullback\w*)\b/.test(q) ? "defender"
+        : /\b(midfield\w*)\b/.test(q) ? "midfielder" : "forward";
+    const matchesGroup = squad.filter((p) => {
+      const g = normMatchText(`${p.group} ${p.position}`);
+      if (target === "goalkeeper") return /goal|keep|gk/.test(g);
+      if (target === "defender") return /def|back|cb|rb|lb/.test(g);
+      if (target === "midfielder") return /mid|cm|dm|am/.test(g);
+      return /forw|strik|wing|att|fw|st/.test(g);
+    }).slice(0, 5);
+    if (matchesGroup.length) {
+      const list = matchesGroup.map((p) => {
+        const s = target === "goalkeeper" ? `${p.saves} saves` : `${p.goals}G/${p.assists}A`;
+        return `**${p.name}** (${p.appearances} apps, ${s})`;
+      }).join(", ");
+      paragraphs.push(`${name}'s key **${target}s**: ${list}.`);
+    } else {
+      paragraphs.push(buildSquadLeadersParagraph());
+    }
+  } else if (/\b(who is first|who is 1st|who's first|who's 1st|winning the league|top of the table|who leads|who is last|bottom of the table|who is getting relegated|relegation zone teams)\b/.test(q)) {
+    if (!leagueTable.length) {
+      paragraphs.push(buildTableParagraph());
+    } else if (/\b(last|bottom|relegat\w*)\b/.test(q)) {
+      const bottom = [...leagueTable].sort((a, b) => (b.rank || 0) - (a.rank || 0)).slice(0, 3).reverse();
+      paragraphs.push(`Bottom of ${leagueName} right now: ${bottom.map((t) => `**${ordinal(t.rank)} ${t.name}** (${t.points} pts)`).join(" · ")}. ${name} sit ${rankPhrase}.`);
+    } else {
+      const top = [...leagueTable].sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3);
+      paragraphs.push(`Top of ${leagueName} right now: ${top.map((t) => `**${ordinal(t.rank)} ${t.name}** (${t.points} pts)`).join(" · ")}. ${name} sit ${rankPhrase}${pointsToFirst !== null && pointsToFirst > 0 ? ` (**${pointsToFirst} pts** behind 1st)` : ""}.`);
+    }
+  } else if (/\b(games left|matches left|games remaining|matches remaining|biggest win|worst loss|best result|worst result)\b/.test(q)) {
+    if (/\b(biggest win|worst loss|best result|worst result)\b/.test(q) && recent.length) {
+      const sorted = [...recent].sort((a, b) => (b.teamScore - b.oppScore) - (a.teamScore - a.oppScore));
+      const best = sorted[0], worst = sorted[sorted.length - 1];
+      paragraphs.push(`From ${name}'s last ${recent.length} games — **Best result:** ${best.result} ${best.teamScore}–${best.oppScore} vs **${best.opponent}**; **Worst result:** ${worst.result} ${worst.teamScore}–${worst.oppScore} vs **${worst.opponent}**.`);
+    } else if (played > 0 && played < seasonGames) {
+      const left = seasonGames - played;
+      const maxPts = points + left * 3;
+      paragraphs.push(`${name} have **${left} league games left** (${played} played of ${seasonGames}). That means a maximum of **${maxPts} total points** are still mathematically possible!`);
+    } else {
+      paragraphs.push(buildTableParagraph());
+    }
+  } else if (/\b(stadium\w*|ground\w*|capacity|arena|history|troph\w*|honours?|honors?|championship\w*|founded|owners?|owned|nickname\w*|about|who are|tell me about)\b/.test(q)) {
+    paragraphs.push(buildWikiHistoryParagraph());
+  } else {
+    // Check standard analytical intents (supports multi-intent!)
+    const wantsSituation = /\b(situation|wrong|problem\w*|struggl\w*|why are they|what happened|how are they doing|diagnos\w*|weakness\w*|strength\w*)\b/.test(q);
+    const wantsAttack = /\b(attack\w*|goal\w*|scor\w*|striker\w*|forward\w*|finishing|assist\w*|creat\w*|chances?|offen\w*)\b/.test(q);
+    const wantsDefense = /\b(defen[cs]e|defensive|conced\w*|clean sheets?|keepers?|goalkeepers?|saves?|backline|leak\w*|solid)\b/.test(q);
+    const wantsForm = /\b(form|recent\w*|last match|last game|streak\w*|momentum|lately|results?)\b/.test(q);
+    const wantsNext = /\b(next|upcoming|fixtures?|schedule|predict\w*|win the next|beat|play next)\b/.test(q);
+    const wantsTable = /\b(title|top 4|top four|champions league|ucl|europe\w*|relegat\w*|drop|table|standings?|points?|finish|qualif\w*)\b/.test(q);
+    const wantsVenue = /\b(home|away|travel\w*|road)\b/.test(q);
+    const wantsInjuries = /\b(injur\w*|hurt|fit\w*|missing|availab\w*|out|doubt\w*|sidelin\w*|return\w*)\b/.test(q);
+    const wantsTransfers = /\b(transfer\w*|rumours?|rumors?|sign\w*|buy|sell|january|window|targets?|need\w*|recruit\w*)\b/.test(q);
+    const wantsSquad = /\b(squad|best player\w*|stars?|mvp|roster|depth|key player\w*)\b/.test(q);
+    const wantsNews = /\b(news|headlines?|story|stories|buzz|latest)\b/.test(q);
+
+    if (wantsSituation) paragraphs.push(buildSituationParagraph());
+    if (wantsAttack) paragraphs.push(buildAttackParagraph());
+    if (wantsDefense) paragraphs.push(buildDefenseParagraph());
+    if (wantsForm) paragraphs.push(buildFormParagraph());
+    if (wantsNext) paragraphs.push(buildNextMatchParagraph());
+    if (wantsTable) paragraphs.push(buildTableParagraph());
+    if (wantsVenue) paragraphs.push(buildVenueParagraph());
+    if (wantsInjuries) paragraphs.push(buildInjuriesParagraph());
+    if (wantsTransfers) paragraphs.push(buildTransfersParagraph());
+    if (wantsSquad) paragraphs.push(buildSquadLeadersParagraph());
+    if (wantsNews) {
+      paragraphs.push(headlines.length
+        ? `**Latest headlines around ${name}:** ${headlines.slice(0, 3).map((h) => `“${h}”`).join(" · ")}.`
+        : `No fresh club headlines are loaded right now for ${name}.`);
     }
   }
 
-  if (!paragraphs.length) {
-    paragraphs.push(buildSituationParagraph());
-    paragraphs.push(upcoming.length ? buildNextMatchParagraph() : buildSquadParagraph());
+  // ---- Anti-Repetition Guarantee & Smart Follow-Up Rotation ----
+  const freshAngles = [
+    buildRatingParagraph,
+    buildVenueParagraph,
+    buildDefenseParagraph,
+    buildAttackParagraph,
+    buildNeighbourRivalParagraph,
+    buildNextMatchParagraph,
+    buildSquadLeadersParagraph,
+    buildInjuriesParagraph,
+    buildTransfersParagraph,
+    buildFormParagraph,
+    buildSituationParagraph
+  ];
+
+  // Drop exact duplicate paragraphs if we have history (unless it's a greeting/thanks/direct rival)
+  let chosen = paragraphs.filter(Boolean);
+  if (isShortReaction || !chosen.length || chosen.every((p) => isDuplicateReply(p, history))) {
+    const unused = [];
+    for (const fn of freshAngles) {
+      const candidate = fn();
+      if (candidate && !isDuplicateReply(candidate, history)) {
+        unused.push(candidate);
+        if (unused.length >= 1) break;
+      }
+    }
+    if (unused.length) {
+      const lead = isShortReaction
+        ? `Right?! Digging a bit deeper on **${name}** — `
+        : "";
+      chosen = [lead + unused[0]];
+    } else if (!chosen.length) {
+      chosen = [`That's a cool angle on **${name}**! We've already covered most of their headline stats — try asking about a **specific player**, comparing them to a **rival club**, their **stadium**, or **who is 1st in ${leagueName}**!`];
+    }
   }
 
-  const reply = paragraphs.slice(0, 2).join("\n\n");
+  const reply = chosen.slice(0, 2).join("\n\n");
 
+  const rivalSuggestion = leagueTable.find((r) => normMatchText(r.name) !== normMatchText(name) && r.rank <= 4);
   const askedSet = new Set(
     [...history.filter((m) => m.role === "user").map((m) => m.text), rawMessage]
       .map((s) => normMatchText(s))
   );
   const pool = [
-    "Why are they in this situation?",
+    "Rate their season out of 10",
+    rivalSuggestion ? `Compare them to ${rivalSuggestion.name}` : "Who is 1st in the league?",
+    "Who is their manager?",
+    "Who is their youngest player?",
     "Who should they sign?",
+    "Why are they in this situation?",
     "How is their defense?",
-    "How is their attack?",
     "Preview their next match",
-    "Home vs away form?",
-    "Any injuries right now?",
     topScorer ? `How is ${topScorer.name} doing?` : "Who is their best player?",
-    "Can they finish top 4?"
+    "What stadium do they play in?",
+    "Any injuries right now?"
   ];
   const followUps = pool
     .filter((item) => {
@@ -1169,7 +1553,7 @@ function generateClubChatReply(d, rawMessage, history = []) {
 
   return {
     reply,
-    followUps: followUps.length ? followUps : ["Preview their next match", "Who should they sign?", "Home vs away form?"],
+    followUps: followUps.length ? followUps : ["Rate their season out of 10", "Who is their manager?", "Who is their youngest player?"],
     engine: "90+ AI Scout"
   };
 }
@@ -1219,11 +1603,15 @@ module.exports = async function aiAnalyst(req, res) {
     }
     const history = sanitizeChatHistory(body.history);
     res.setHeader("Cache-Control", "no-store");
-    const llmReply = await tryExternalLlmChat(kind, data, message, history);
+    const wikiFacts = kind === "club" && WIKI_INTENT_RE.test(message)
+      ? await fetchClubWikiFacts(data.name)
+      : null;
+    const enrichedData = wikiFacts ? { ...data, wikiFacts } : data;
+    const llmReply = await tryExternalLlmChat(kind, enrichedData, message, history);
     if (llmReply) {
       return res.status(200).json(llmReply);
     }
-    return res.status(200).json(generateClubChatReply(data, message, history));
+    return res.status(200).json(generateClubChatReply(data, message, history, wikiFacts));
   }
 
   const cacheKey = buildCacheKey(kind, data);

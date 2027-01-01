@@ -292,6 +292,7 @@ const state = {
   playerProfileRequest: 0,
   aiCache: new Map(),
   aiPending: new Set(),
+  aiChatByClub: new Map(),
   aiLastPlayerPayload: null,
   goalReplayCache: [],
   goalReplayRaf: 0,
@@ -4945,7 +4946,9 @@ function renderTeamOverview(detail, entry, athletes) {
           title: `AI Club Situation · ${detail.teamName}`,
           briefing: clubAiBriefing,
           loading: clubAiLoading,
-          refreshAttr: `data-ai-refresh-club="${escapeHtml(clubAiKey)}"`
+          refreshAttr: `data-ai-refresh-club="${escapeHtml(clubAiKey)}"`,
+          chatHtml: renderClubAiChatHtml(clubAiKey, detail.teamName, getClubChatSession(clubAiKey, detail.teamName)),
+          chatFocusKey: clubAiKey
         })}
       </section>
 
@@ -7141,6 +7144,35 @@ function ensureTeamMatchInState(matchId) {
 
 if (elements.teamDetailContent) {
   elements.teamDetailContent.addEventListener("click", (event) => {
+    const aiChatFocusBtn = event.target.closest("[data-ai-chat-focus]");
+    if (aiChatFocusBtn) {
+      const key = aiChatFocusBtn.dataset.aiChatFocus || "";
+      const escapedKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key.replace(/["\\]/g, "\\$&");
+      const panel = elements.teamDetailContent.querySelector(`[data-ai-chat-panel="${escapedKey}"]`);
+      if (panel) {
+        panel.scrollIntoView({ behavior: "smooth", block: "center" });
+        const input = panel.querySelector(".ai-chat-input");
+        if (input) setTimeout(() => input.focus(), 180);
+      }
+      return;
+    }
+    const aiChatPromptBtn = event.target.closest("[data-ai-chat-prompt]");
+    if (aiChatPromptBtn) {
+      sendClubAiChatMessage(aiChatPromptBtn.dataset.aiChatKey, aiChatPromptBtn.dataset.aiChatPrompt);
+      return;
+    }
+    const aiChatClearBtn = event.target.closest("[data-ai-chat-clear]");
+    if (aiChatClearBtn) {
+      const key = aiChatClearBtn.dataset.aiChatClear;
+      const session = state.aiChatByClub.get(key);
+      if (session) {
+        session.messages = [];
+        session.followUps = [...DEFAULT_CLUB_CHAT_PROMPTS];
+        session.loading = false;
+        updateClubAiChatDom(key);
+      }
+      return;
+    }
     const aiToggleBtn = event.target.closest("[data-ai-toggle-compact]");
     if (aiToggleBtn) {
       const card = aiToggleBtn.closest(".ai-briefing-card");
@@ -7252,6 +7284,17 @@ if (elements.teamDetailContent) {
       nextInput.focus();
       try { nextInput.setSelectionRange(pos, pos); } catch {}
     }
+  });
+
+  elements.teamDetailContent.addEventListener("submit", (event) => {
+    const chatForm = event.target.closest("[data-ai-chat-form]");
+    if (!chatForm) return;
+    event.preventDefault();
+    const input = chatForm.querySelector(".ai-chat-input");
+    const text = input ? input.value : "";
+    if (!text.trim()) return;
+    if (input) input.value = "";
+    sendClubAiChatMessage(chatForm.dataset.aiChatForm, text);
   });
 }
 
@@ -7983,9 +8026,180 @@ async function openGlobalPlayerDialog(item) {
 /* -------------------------------------------------------------------------
    AI Club Situation & Player Scout Analyst
    ------------------------------------------------------------------------- */
-function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
+const DEFAULT_CLUB_CHAT_PROMPTS = [
+  "Why are they in this situation?",
+  "Who should they sign?",
+  "Preview their next match",
+  "Home vs away form?"
+];
+
+function getClubChatSession(clubKey, teamName) {
+  let session = state.aiChatByClub.get(clubKey);
+  if (!session) {
+    session = {
+      teamName: teamName || "this club",
+      messages: [],
+      followUps: [...DEFAULT_CLUB_CHAT_PROMPTS],
+      loading: false
+    };
+    state.aiChatByClub.set(clubKey, session);
+  } else if (teamName) {
+    session.teamName = teamName;
+  }
+  return session;
+}
+
+function formatAiChatText(rawText) {
+  const safe = escapeHtml(String(rawText || "").replace(/\r\n/g, "\n").trim());
+  if (!safe) return "";
+  const withBold = safe.replace(/\*\*([^*\n]{1,120})\*\*/g, "<strong>$1</strong>");
+  return withBold
+    .split(/\n{2,}/)
+    .map((para) => `<p>${para.replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
+function renderClubAiChatMessagesHtml(session, teamName) {
+  const items = Array.isArray(session && session.messages) ? session.messages : [];
+  if (!items.length && !(session && session.loading)) {
+    return `<p class="ai-chat-empty">Ask anything about ${escapeHtml(teamName || "this club")} — form, defense, attack, injuries, transfer rumours, or any player.</p>`;
+  }
+  const bubbles = items.map((msg) => {
+    if (msg.role === "user") {
+      return `<div class="ai-chat-bubble ai-chat-bubble--user">${formatAiChatText(msg.text)}</div>`;
+    }
+    const badgeLabel = msg.engine === "gemini" ? "Gemini AI" : msg.engine === "openai" ? "OpenAI" : "90+ AI Scout";
+    return `<div class="ai-chat-bubble ai-chat-bubble--ai"><span class="ai-chat-bubble-label">${escapeHtml(badgeLabel)}</span>${formatAiChatText(msg.text)}</div>`;
+  }).join("");
+  const typing = session && session.loading
+    ? `<div class="ai-chat-bubble ai-chat-bubble--ai ai-chat-bubble--typing" aria-label="AI Scout is thinking"><span class="ai-chat-bubble-label">90+ AI Scout</span><div class="ai-chat-typing"><span></span><span></span><span></span></div></div>`
+    : "";
+  return `${bubbles}${typing}`;
+}
+
+function renderClubAiChatSuggestionsHtml(clubKey, session) {
+  const prompts = session && Array.isArray(session.followUps) && session.followUps.length
+    ? session.followUps.slice(0, 4)
+    : DEFAULT_CLUB_CHAT_PROMPTS;
+  const disabled = session && session.loading ? " disabled" : "";
+  return prompts.map((p) => `<button type="button" class="ai-chat-chip" data-ai-chat-key="${escapeHtml(clubKey)}" data-ai-chat-prompt="${escapeHtml(p)}"${disabled}>${escapeHtml(p)}</button>`).join("");
+}
+
+function renderClubAiChatHtml(clubKey, teamName, session) {
+  const hasMessages = Boolean(session && session.messages && session.messages.length);
+  const disabled = session && session.loading ? " disabled" : "";
+  return `
+    <div class="ai-chat-panel" data-ai-chat-panel="${escapeHtml(clubKey)}">
+      <div class="ai-chat-header">
+        <div class="ai-chat-title">
+          <span class="ai-chat-status-dot" aria-hidden="true"></span>
+          <span>Ask 90+ AI Scout about ${escapeHtml(teamName || "this club")}</span>
+        </div>
+        <button type="button" class="ai-chat-clear-btn" data-ai-chat-clear="${escapeHtml(clubKey)}"${hasMessages ? "" : " hidden"}>Clear</button>
+      </div>
+      <div class="ai-chat-messages" role="log" aria-live="polite">
+        ${renderClubAiChatMessagesHtml(session, teamName)}
+      </div>
+      <div class="ai-chat-suggestions">
+        ${renderClubAiChatSuggestionsHtml(clubKey, session)}
+      </div>
+      <form class="ai-chat-form" data-ai-chat-form="${escapeHtml(clubKey)}">
+        <input class="ai-chat-input" type="text" maxlength="300" placeholder="Ask about ${escapeHtml(teamName || "this club")} — players, tactics, transfers…" autocomplete="off" aria-label="Ask AI Scout about ${escapeHtml(teamName || "this club")}"${disabled}>
+        <button class="ai-chat-send" type="submit"${disabled}>${session && session.loading ? "…" : "Send ↗"}</button>
+      </form>
+    </div>
+  `;
+}
+
+function updateClubAiChatDom(clubKey) {
+  if (!elements.teamDetailContent) return;
+  const escapedKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(clubKey) : clubKey.replace(/["\\]/g, "\\$&");
+  const panel = elements.teamDetailContent.querySelector(`[data-ai-chat-panel="${escapedKey}"]`);
+  const session = state.aiChatByClub.get(clubKey);
+  if (!panel || !session) return;
+
+  const messagesEl = panel.querySelector(".ai-chat-messages");
+  if (messagesEl) {
+    messagesEl.innerHTML = renderClubAiChatMessagesHtml(session, session.teamName);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+  const suggestionsEl = panel.querySelector(".ai-chat-suggestions");
+  if (suggestionsEl) {
+    suggestionsEl.innerHTML = renderClubAiChatSuggestionsHtml(clubKey, session);
+  }
+  const clearBtn = panel.querySelector("[data-ai-chat-clear]");
+  if (clearBtn) {
+    clearBtn.hidden = !session.messages.length;
+  }
+  const inputEl = panel.querySelector(".ai-chat-input");
+  const sendBtn = panel.querySelector(".ai-chat-send");
+  if (inputEl) inputEl.disabled = Boolean(session.loading);
+  if (sendBtn) {
+    sendBtn.disabled = Boolean(session.loading);
+    sendBtn.textContent = session.loading ? "…" : "Send ↗";
+  }
+}
+
+async function sendClubAiChatMessage(clubKey, rawText) {
+  const text = String(rawText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  if (!text || !state.teamDetail) return;
+  const session = getClubChatSession(clubKey, state.teamDetail.teamName);
+  if (session.loading) return;
+
+  session.messages.push({ role: "user", text });
+  session.loading = true;
+  updateClubAiChatDom(clubKey);
+
+  try {
+    const entry = getTeamCacheEntry(state.teamDetail.apiSlug, state.teamDetail.teamId);
+    const athletes = ((entry.roster && Array.isArray(entry.roster.athletes)) ? entry.roster.athletes : []).map(parseAthleteSeasonStats);
+    const clubPayload = buildClubAiPayload(state.teamDetail, entry, athletes);
+    const history = session.messages.slice(-11, -1).map((m) => ({ role: m.role, text: m.text }));
+
+    const resp = await fetch("/api/ai-analyst", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "chat",
+        kind: "club",
+        data: clubPayload,
+        message: text,
+        history
+      })
+    });
+    if (!resp.ok) throw new Error(`AI chat failed (${resp.status})`);
+    const result = await resp.json();
+    session.messages.push({
+      role: "assistant",
+      text: result.reply || "I couldn't generate an answer just now — try asking again!",
+      engine: result.engine || "90+ AI Scout"
+    });
+    if (Array.isArray(result.followUps) && result.followUps.length) {
+      session.followUps = result.followUps.slice(0, 3);
+    }
+  } catch {
+    session.messages.push({
+      role: "assistant",
+      text: "Sorry, I hit a quick connection snag checking the club stats. Try sending that question again!",
+      engine: "90+ AI Scout"
+    });
+  } finally {
+    session.loading = false;
+    updateClubAiChatDom(clubKey);
+    if (elements.teamDetailContent) {
+      const escapedKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(clubKey) : clubKey.replace(/["\\]/g, "\\$&");
+      const inputEl = elements.teamDetailContent.querySelector(`[data-ai-chat-panel="${escapedKey}"] .ai-chat-input`);
+      if (inputEl) inputEl.focus();
+    }
+  }
+}
+
+function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "", chatHtml = "", chatFocusKey = "" }) {
   const refreshBtn = refreshAttr
     ? `<button class="ai-refresh-btn" type="button" ${refreshAttr} title="Refresh AI briefing"${loading ? " disabled" : ""}>↻ Refresh</button>`
+    : "";
+  const chatJumpBtn = chatFocusKey
+    ? `<button class="ai-chat-jump-btn" type="button" data-ai-chat-focus="${escapeHtml(chatFocusKey)}">Chat with AI</button>`
     : "";
 
   if (loading && !briefing) {
@@ -7998,6 +8212,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
         <div class="ai-loading-pulse" aria-label="Generating AI briefing">
           <span></span><span></span><span class="short"></span>
         </div>
+        ${chatHtml}
       </div>
     `;
   }
@@ -8007,9 +8222,13 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
       <div class="ai-briefing-card">
         <div class="ai-briefing-head">
           <span class="ai-kicker">${escapeHtml(title || "AI Analyst")}</span>
-          ${refreshBtn}
+          <div class="ai-head-actions">
+            ${chatJumpBtn}
+            ${refreshBtn}
+          </div>
         </div>
         <p class="ai-summary">AI briefing is unavailable right now.</p>
+        ${chatHtml}
       </div>
     `;
   }
@@ -8029,6 +8248,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
         <span class="ai-kicker">✨ ${escapeHtml(title || "AI Analyst")}</span>
         <div class="ai-head-actions">
           <span class="ai-engine-pill">${escapeHtml(engineLabel)}</span>
+          ${chatJumpBtn}
           ${toggleBtn}
           ${refreshBtn}
         </div>
@@ -8050,6 +8270,7 @@ function renderAiBriefingCard({ title, briefing, loading, refreshAttr = "" }) {
         ${highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}
       </ul>` : ""}
       ${briefing.outlook ? `<div class="ai-outlook"><strong>Bottom line:</strong> ${escapeHtml(briefing.outlook)}</div>` : ""}
+      ${chatHtml}
     </div>
   `;
 }
@@ -8139,6 +8360,33 @@ function buildClubAiPayload(detail, entry, athletes) {
     topScorer: topScorer && topScorer.goals > 0 ? { name: topScorer.name, goals: topScorer.goals } : null,
     topAssister: topAssister && topAssister.assists > 0 ? { name: topAssister.name, assists: topAssister.assists } : null,
     topKeeper: topKeeper && topKeeper.saves > 0 ? { name: topKeeper.name, saves: topKeeper.saves } : null,
+    keyPlayers: [...athletes]
+      .sort((a, b) => (b.goals * 3 + b.assists * 2 + b.appearances) - (a.goals * 3 + a.assists * 2 + a.appearances))
+      .slice(0, 10)
+      .map((a) => ({
+        name: a.name || "",
+        position: a.position || a.group || "",
+        age: Number.isFinite(a.age) ? a.age : null,
+        appearances: Number(a.appearances) || 0,
+        goals: Number(a.goals) || 0,
+        assists: Number(a.assists) || 0,
+        saves: Number(a.saves) || 0
+      })),
+    injuries: ((entry.clubIntel && Array.isArray(entry.clubIntel.injuries)) ? entry.clubIntel.injuries : [])
+      .slice(0, 8)
+      .map((inj) => ({
+        name: inj.name || inj.player || "",
+        injury: inj.injury || inj.reason || "Injury",
+        status: inj.status || "",
+        returnDate: inj.returnDate || inj.expectedReturn || ""
+      })),
+    rumours: ((entry.clubIntel && Array.isArray(entry.clubIntel.rumours)) ? entry.clubIntel.rumours : [])
+      .slice(0, 5)
+      .map((r) => ({
+        title: r.title || "",
+        tag: r.tag || r.type || "",
+        source: r.source || ""
+      })),
     avgAge,
     squadSize: athletes.length || null,
     headlines: newsHeadlines,

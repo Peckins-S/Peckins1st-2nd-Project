@@ -13,9 +13,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=27">
-    <script src="supabase-config.js?v=27" defer></script>
-    <script src="app.js?v=27" defer></script>
+    <link rel="stylesheet" href="style.css?v=28">
+    <script src="supabase-config.js?v=28" defer></script>
+    <script src="app.js?v=28" defer></script>
   </head>
   <body>
     <aside class="top-advert" id="top-advert" aria-label="Sponsored advertisement" hidden>
@@ -131,7 +131,10 @@
                 <strong>Live 'As It Stands' Table</strong>
                 <span class="live-standings-league" id="live-standings-league-name"></span>
               </div>
-              <button class="live-standings-close" id="live-standings-close" type="button" aria-label="Close live table">✕</button>
+              <div class="live-standings-controls">
+                <select class="live-standings-select" id="live-standings-league-select" aria-label="Choose competition for live table"></select>
+                <button class="live-standings-close" id="live-standings-close" type="button" aria-label="Close live table">✕</button>
+              </div>
             </div>
             <div class="live-standings-body" id="live-standings-body"></div>
           </div>

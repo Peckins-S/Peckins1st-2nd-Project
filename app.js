@@ -269,6 +269,8 @@ const state = {
   spoilerShield: false,
   revealedMatchIds: new Set(),
   liveTableOpen: false,
+  liveTableLeagueId: null,
+  liveTableRequest: 0,
   activeCalendarMatch: null,
   lineupSummaries: new Map(),
   lineupsMatchId: null,
@@ -353,6 +355,7 @@ const elements = {
   liveTableToggle: document.querySelector("#live-table-toggle"),
   liveStandingsDrawer: document.querySelector("#live-standings-drawer"),
   liveStandingsLeagueName: document.querySelector("#live-standings-league-name"),
+  liveStandingsLeagueSelect: document.querySelector("#live-standings-league-select"),
   liveStandingsBody: document.querySelector("#live-standings-body"),
   liveStandingsClose: document.querySelector("#live-standings-close"),
   calendarDialog: document.querySelector("#calendar-dialog"),
@@ -3540,77 +3543,162 @@ function renderMatches() {
   if (state.liveTableOpen) renderLiveStandings();
 }
 
+function getLiveTableCompetitions() {
+  const list = (Array.isArray(state.competitions) ? state.competitions : [])
+    .filter((c) => c && c.id && c.id !== "all");
+  return list.length ? list : leagues.filter((c) => c && c.id && c.id !== "all");
+}
+
 function getActiveTableLeague() {
+  const comps = getLiveTableCompetitions();
+  if (state.liveTableLeagueId) {
+    const picked = comps.find((c) => c.id === state.liveTableLeagueId || (c.espnId && c.espnId === state.liveTableLeagueId));
+    if (picked) return picked;
+  }
   if (state.selectedLeague && state.selectedLeague !== "all") {
-    const found = state.competitions.find((c) => c.id === state.selectedLeague || c.espnId === state.selectedLeague);
+    const found = comps.find((c) => c.id === state.selectedLeague || (c.espnId && c.espnId === state.selectedLeague));
     if (found) return found;
   }
-  return state.competitions.find((c) => c.id === "eng.1") || leagues[0];
+  const liveMatchComp = comps.find((c) => state.matches.some((m) => {
+    if (m.state !== "in" || !m.league) return false;
+    return (m.league.id && m.league.id === c.id)
+      || (c.espnId && m.league.espnId && String(m.league.espnId) === String(c.espnId));
+  }));
+  if (liveMatchComp) return liveMatchComp;
+  return comps.find((c) => c.id === "eng.1") || comps[0];
+}
+
+function syncLiveTableLeagueSelect(activeLeague) {
+  const select = elements.liveStandingsLeagueSelect;
+  if (!select) return;
+  const comps = getLiveTableCompetitions();
+  const liveCounts = new Map();
+  for (const m of state.matches) {
+    if (m.state !== "in" || !m.league) continue;
+    const matchComp = comps.find((c) => (m.league.id && m.league.id === c.id)
+      || (c.espnId && m.league.espnId && String(m.league.espnId) === String(c.espnId)));
+    if (matchComp) liveCounts.set(matchComp.id, (liveCounts.get(matchComp.id) || 0) + 1);
+  }
+
+  select.innerHTML = comps.map((comp) => {
+    const count = liveCounts.get(comp.id) || 0;
+    const label = count > 0
+      ? `● LIVE · ${comp.name} (${count})`
+      : (comp.country ? `${comp.name} · ${comp.country}` : comp.name);
+    return `<option value="${escapeHtml(comp.id)}">${escapeHtml(label)}</option>`;
+  }).join("");
+
+  if (activeLeague && activeLeague.id) {
+    select.value = activeLeague.id;
+  }
 }
 
 async function renderLiveStandings() {
   if (!elements.liveStandingsDrawer) return;
+  const reqId = ++state.liveTableRequest;
   const league = getActiveTableLeague();
+  if (!league) return;
+
+  syncLiveTableLeagueSelect(league);
   if (elements.liveStandingsLeagueName) {
     elements.liveStandingsLeagueName.textContent = `(${league.name})`;
   }
 
   if (!state.standings.has(league.id)) {
-    elements.liveStandingsBody.innerHTML = `<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Simulating live table…</span></div>`;
+    elements.liveStandingsBody.innerHTML = `<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading full ${escapeHtml(league.name)} table…</span></div>`;
     try {
       await fetchStandingsForLeague(league);
     } catch {
+      if (reqId !== state.liveTableRequest || !state.liveTableOpen) return;
       elements.liveStandingsBody.innerHTML = `<p style="color:var(--muted); font-size:12px;">Live standings unavailable for ${escapeHtml(league.name)}.</p>`;
       return;
     }
+    if (reqId !== state.liveTableRequest || !state.liveTableOpen) return;
   }
 
   const baseRows = state.standings.get(league.id) || [];
   if (!baseRows.length) {
-    elements.liveStandingsBody.innerHTML = `<p style="color:var(--muted); font-size:12px;">No standings data available for this competition.</p>`;
+    const errMsg = state.standingsErrors.get(league.id) || "No standings data available for this competition.";
+    elements.liveStandingsBody.innerHTML = `<p style="color:var(--muted); font-size:12px;">${escapeHtml(errMsg)}</p>`;
     return;
+  }
+
+  if (elements.liveStandingsLeagueName) {
+    elements.liveStandingsLeagueName.textContent = `(${baseRows.length} teams)`;
   }
 
   const simulated = baseRows.map((row, idx) => ({
     ...row,
-    baseRank: idx + 1,
-    simRank: idx + 1,
-    simPoints: Number(row.points || 0),
+    baseRank: Number(row.rank) || idx + 1,
+    simRank: Number(row.rank) || idx + 1,
+    simPlayed: Number(row.played || 0),
+    simWins: Number(row.wins || 0),
+    simDraws: Number(row.draws || 0),
+    simLosses: Number(row.losses || 0),
+    simGF: Number(row.goalsFor || 0),
+    simGA: Number(row.goalsAgainst || 0),
     simGD: Number(row.goalDifference || 0),
-    simPlayed: Number(row.played || 0)
+    simPoints: Number(row.points || 0),
+    isPlayingLive: false,
+    liveBadge: ""
   }));
 
+  const findRow = (team) => {
+    if (!team) return null;
+    const tid = team.id != null ? String(team.id) : "";
+    if (tid) {
+      const byId = simulated.find((r) => String(r.teamId || "") === tid);
+      if (byId) return byId;
+    }
+    const name = (team.displayName || team.name || "").toLowerCase().trim();
+    if (!name) return null;
+    return simulated.find((r) => {
+      const rn = (r.team || "").toLowerCase().trim();
+      return rn && (rn === name || rn.includes(name) || name.includes(rn));
+    }) || null;
+  };
+
   const liveMatches = state.matches.filter((m) => {
-    const mLeagueId = m.league && m.league.id;
-    const mEspnId = m.league && m.league.espnId;
-    return (mLeagueId === league.id || mEspnId === league.id || mEspnId === league.espnId) && m.state === "in";
+    if (m.state !== "in" || !m.league) return false;
+    return (m.league.id && m.league.id === league.id)
+      || (league.espnId && m.league.espnId && String(m.league.espnId) === String(league.espnId));
   });
 
   for (const m of liveMatches) {
-    const homeName = (m.home.displayName || m.home.name || "").toLowerCase();
-    const awayName = (m.away.displayName || m.away.name || "").toLowerCase();
-    const homeRow = simulated.find((r) => (r.team || "").toLowerCase().includes(homeName) || homeName.includes((r.team || "").toLowerCase()));
-    const awayRow = simulated.find((r) => (r.team || "").toLowerCase().includes(awayName) || awayName.includes((r.team || "").toLowerCase()));
+    const homeRow = findRow(m.home);
+    const awayRow = findRow(m.away);
     const hScore = Number(m.homeScore ?? 0);
     const aScore = Number(m.awayScore ?? 0);
 
     if (homeRow) {
       homeRow.simPlayed += 1;
+      homeRow.simGF += hScore;
+      homeRow.simGA += aScore;
       homeRow.simGD += (hScore - aScore);
-      if (hScore > aScore) homeRow.simPoints += 3;
-      else if (hScore === aScore) homeRow.simPoints += 1;
+      if (hScore > aScore) { homeRow.simPoints += 3; homeRow.simWins += 1; }
+      else if (hScore === aScore) { homeRow.simPoints += 1; homeRow.simDraws += 1; }
+      else { homeRow.simLosses += 1; }
+      homeRow.isPlayingLive = true;
+      homeRow.liveBadge = `${hScore}–${aScore}`;
     }
     if (awayRow) {
       awayRow.simPlayed += 1;
+      awayRow.simGF += aScore;
+      awayRow.simGA += hScore;
       awayRow.simGD += (aScore - hScore);
-      if (aScore > hScore) awayRow.simPoints += 3;
-      else if (hScore === aScore) awayRow.simPoints += 1;
+      if (aScore > hScore) { awayRow.simPoints += 3; awayRow.simWins += 1; }
+      else if (aScore === hScore) { awayRow.simPoints += 1; awayRow.simDraws += 1; }
+      else { awayRow.simLosses += 1; }
+      awayRow.isPlayingLive = true;
+      awayRow.liveBadge = `${aScore}–${hScore}`;
     }
   }
 
   simulated.sort((a, b) => {
     if (b.simPoints !== a.simPoints) return b.simPoints - a.simPoints;
-    return b.simGD - a.simGD;
+    if (b.simGD !== a.simGD) return b.simGD - a.simGD;
+    if (b.simGF !== a.simGF) return b.simGF - a.simGF;
+    return a.baseRank - b.baseRank;
   });
 
   simulated.forEach((t, idx) => {
@@ -3618,20 +3706,23 @@ async function renderLiveStandings() {
   });
 
   elements.liveStandingsBody.innerHTML = `
-    <div class="table-scroll">
-      <table class="standings-table">
+    <div class="live-standings-scroll">
+      <table class="standings-table live-standings-table">
         <thead>
           <tr>
             <th>Live</th>
             <th>Shift</th>
             <th>Team</th>
             <th>P</th>
+            <th>W</th>
+            <th>D</th>
+            <th>L</th>
             <th>GD</th>
             <th>Pts</th>
           </tr>
         </thead>
         <tbody>
-          ${simulated.slice(0, 10).map((t) => {
+          ${simulated.map((t) => {
             let shiftHtml;
             if (t.simRank < t.baseRank) {
               shiftHtml = `<span class="live-rank-up">▲ ${t.baseRank - t.simRank}</span>`;
@@ -3640,12 +3731,20 @@ async function renderLiveStandings() {
             } else {
               shiftHtml = `<span class="live-rank-same">—</span>`;
             }
+            const zoneColor = /^#[0-9a-f]{3,8}$/i.test(String(t.standingColor || "")) ? t.standingColor : "";
+            const zoneAttr = zoneColor ? ` style="--zone-color: ${escapeHtml(zoneColor)};"` : "";
+            const livePill = t.isPlayingLive
+              ? `<span class="live-match-pill">LIVE ${escapeHtml(t.liveBadge)}</span>`
+              : "";
             return `
-              <tr>
-                <td><strong>${t.simRank}</strong></td>
+              <tr class="${t.isPlayingLive ? "live-playing-row" : ""}"${zoneAttr}>
+                <td class="live-zone-cell"><strong>${t.simRank}</strong></td>
                 <td>${shiftHtml}</td>
-                <td><button class="table-club-button" type="button" data-open-team="${escapeHtml(t.teamId || "")}" data-team-name="${escapeHtml(t.team)}" data-league-id="${escapeHtml(league.id)}" title="Open ${escapeHtml(t.team)} hub">${clubBadge(t, "club-badge--table")}<span>${escapeHtml(t.team)}</span></button></td>
+                <td><button class="table-club-button" type="button" data-open-team="${escapeHtml(t.teamId || "")}" data-team-name="${escapeHtml(t.team)}" data-league-id="${escapeHtml(league.id)}" title="Open ${escapeHtml(t.team)} hub">${clubBadge(t, "club-badge--table")}<span>${escapeHtml(t.team)}</span>${livePill}</button></td>
                 <td>${t.simPlayed}</td>
+                <td>${t.simWins}</td>
+                <td>${t.simDraws}</td>
+                <td>${t.simLosses}</td>
                 <td>${t.simGD >= 0 ? `+${t.simGD}` : t.simGD}</td>
                 <td><strong>${t.simPoints}</strong></td>
               </tr>
@@ -3654,7 +3753,9 @@ async function renderLiveStandings() {
         </tbody>
       </table>
     </div>
-    ${liveMatches.length ? `<p style="margin: 8px 0 0; color: #a4f59e; font-size: 11px;">⚡ Table updated in real-time with ${liveMatches.length} live match${liveMatches.length === 1 ? "" : "es"} in progress.</p>` : `<p style="margin: 8px 0 0; color: var(--muted); font-size: 11px;">No live games in progress right now. Showing base table standings.</p>`}
+    ${liveMatches.length
+      ? `<p class="live-standings-note is-live">● Updated in real-time with ${liveMatches.length} live match${liveMatches.length === 1 ? "" : "es"} · Showing all ${simulated.length} teams in ${escapeHtml(league.name)}.</p>`
+      : `<p class="live-standings-note">No live games in progress right now · Showing all ${simulated.length} teams in ${escapeHtml(league.name)}.</p>`}
   `;
 }
 
@@ -6884,6 +6985,7 @@ document.querySelector("#competitions").addEventListener("click", (event) => {
   state.detailMatchId = null;
   state.teamDetail = null;
   state.standingsSeason = "current";
+  state.liveTableLeagueId = null;
   state.selectedLeague = button.dataset.league;
   document.querySelectorAll(".league-filter").forEach((filter) => {
     filter.classList.toggle("selected", filter.dataset.league === state.selectedLeague);
@@ -9786,6 +9888,13 @@ if (elements.liveStandingsClose) {
     state.liveTableOpen = false;
     if (elements.liveTableToggle) elements.liveTableToggle.classList.remove("active");
     if (elements.liveStandingsDrawer) elements.liveStandingsDrawer.hidden = true;
+  });
+}
+
+if (elements.liveStandingsLeagueSelect) {
+  elements.liveStandingsLeagueSelect.addEventListener("change", (event) => {
+    state.liveTableLeagueId = event.target.value || null;
+    if (state.liveTableOpen) renderLiveStandings();
   });
 }
 

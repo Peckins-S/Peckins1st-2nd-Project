@@ -2638,7 +2638,173 @@ function renderMatchEvents(summary, match) {
   return `${goalsShowcaseHtml}${extraHighlightsHtml}${timelineHtml}`;
 }
 
-function computePlayerRating(player, side, match) {
+function normPlayerSignalKey(name) {
+  return String(name || "")
+    .replace(/ß/g, "ss")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9\s'-]/g, " ")
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    .trim();
+}
+
+function getOrCreateSignalEntry(map, rawName) {
+  const key = normPlayerSignalKey(rawName);
+  if (!key || key.length < 3) return null;
+  if (!map.has(key)) {
+    map.set(key, {
+      keyPasses: 0,
+      woodwork: 0,
+      boxMisses: 0,
+      penaltiesWon: 0,
+      penaltiesConceded: 0,
+      penaltiesMissed: 0,
+      handballs: 0,
+      attackingFoulsWon: 0,
+      defensiveFoulsWon: 0,
+      subOnMin: null,
+      subOffMin: null
+    });
+  }
+  return map.get(key);
+}
+
+function extractCommentaryPlayerSignals(summary) {
+  const map = new Map();
+  if (!summary || typeof summary !== "object") return map;
+  const entries = [
+    ...(Array.isArray(summary.commentary) ? summary.commentary : []),
+    ...(Array.isArray(summary.keyEvents) ? summary.keyEvents : [])
+  ];
+  const seenText = new Set();
+
+  for (const item of entries) {
+    const text = String((item && (item.text || item.description)) || "").trim();
+    if (!text) continue;
+    const clockRaw = (item && item.clock && (item.clock.displayValue || item.clock.value)) || (item && item.time) || "";
+    const minMatch = String(clockRaw).match(/(\d{1,3})/);
+    const minute = minMatch ? Number(minMatch[1]) : null;
+    const dedupeKey = `${minute ?? ""}|${text.toLowerCase()}`;
+    if (seenText.has(dedupeKey)) continue;
+    seenText.add(dedupeKey);
+
+    // Chances created / Key passes
+    const assistMatch = text.match(/Assisted by\s+([A-ZÀ-Ý][^.,(]+?)(?:\s+with\b|\s+following\b|\.|,|$)/i);
+    if (assistMatch && assistMatch[1] && /(Attempt|Goal!|hits the|Header|Shot|miss)/i.test(text)) {
+      const e = getOrCreateSignalEntry(map, assistMatch[1]);
+      if (e) e.keyPasses += 1;
+    }
+
+    // Hit woodwork
+    const woodMatch = text.match(/([A-ZÀ-Ý][^.(]+?)\s*\([^)]+\)\s+hits the (?:bar|left post|right post|crossbar|woodwork)/i);
+    if (woodMatch && woodMatch[1]) {
+      const e = getOrCreateSignalEntry(map, woodMatch[1]);
+      if (e) e.woodwork += 1;
+    }
+
+    // Close-range big misses
+    const missMatch = text.match(/Attempt missed\.\s+([A-ZÀ-Ý][^.(]+?)\s*\([^)]+\)[^.]*from (?:the centre of the box|the six yard box|very close range|the left side of the six yard|the right side of the six yard)/i);
+    if (missMatch && missMatch[1]) {
+      const e = getOrCreateSignalEntry(map, missMatch[1]);
+      if (e) e.boxMisses += 1;
+    }
+
+    // Penalties won / conceded / missed
+    const penWonMatch = text.match(/Penalty\s+[^.]+\.\s+([A-ZÀ-Ý][^.(]+?)\s+draws a foul in the penalty area/i);
+    if (penWonMatch && penWonMatch[1]) {
+      const e = getOrCreateSignalEntry(map, penWonMatch[1]);
+      if (e) e.penaltiesWon += 1;
+    }
+    const penConMatch = text.match(/Penalty conceded by\s+([A-ZÀ-Ý][^.(]+?)\s*\(/i);
+    if (penConMatch && penConMatch[1]) {
+      const e = getOrCreateSignalEntry(map, penConMatch[1]);
+      if (e) e.penaltiesConceded += 1;
+    }
+    const penMissMatch = text.match(/Penalty (?:saved|missed)!\s+([A-ZÀ-Ý][^.(]+?)\s*\(/i);
+    if (penMissMatch && penMissMatch[1]) {
+      const e = getOrCreateSignalEntry(map, penMissMatch[1]);
+      if (e) e.penaltiesMissed += 1;
+    }
+
+    // Handballs
+    const handMatch = text.match(/Hand ball by\s+([A-ZÀ-Ý][^.(]+?)\s*\(/i);
+    if (handMatch && handMatch[1]) {
+      const e = getOrCreateSignalEntry(map, handMatch[1]);
+      if (e) e.handballs += 1;
+    }
+
+    // Free kicks won by zone
+    const fkMatch = text.match(/^([A-ZÀ-Ý][^.(]+?)\s*\([^)]+\)\s+wins a free kick in the (attacking|defensive) half/i);
+    if (fkMatch && fkMatch[1]) {
+      const e = getOrCreateSignalEntry(map, fkMatch[1]);
+      if (e) {
+        if (/attacking/i.test(fkMatch[2])) e.attackingFoulsWon += 1;
+        else e.defensiveFoulsWon += 1;
+      }
+    }
+
+    // Substitution minutes
+    const subMatch = text.match(/Substitution,\s*[^.]+\.\s+([A-ZÀ-Ý][^.(]+?)\s+replaces\s+([A-ZÀ-Ý][^.(]+?)(?:\s+because\b|\.|,|$)/i);
+    if (subMatch && subMatch[1] && subMatch[2] && minute !== null) {
+      const onE = getOrCreateSignalEntry(map, subMatch[1]);
+      const offE = getOrCreateSignalEntry(map, subMatch[2]);
+      if (onE && onE.subOnMin === null) onE.subOnMin = minute;
+      if (offE && offE.subOffMin === null) offE.subOffMin = minute;
+    }
+  }
+  return map;
+}
+
+function lookupPlayerSignals(signalsMap, playerName) {
+  const empty = {
+    keyPasses: 0,
+    woodwork: 0,
+    boxMisses: 0,
+    penaltiesWon: 0,
+    penaltiesConceded: 0,
+    penaltiesMissed: 0,
+    handballs: 0,
+    attackingFoulsWon: 0,
+    defensiveFoulsWon: 0,
+    subOnMin: null,
+    subOffMin: null
+  };
+  if (!signalsMap || !signalsMap.size || !playerName) return empty;
+  const fullKey = normPlayerSignalKey(playerName);
+  if (signalsMap.has(fullKey)) return signalsMap.get(fullKey);
+  const parts = fullKey.split(/\s+/).filter((t) => t.length >= 4);
+  const last = parts.length ? parts[parts.length - 1] : "";
+  if (last) {
+    const matches = [];
+    for (const [k, v] of signalsMap.entries()) {
+      const kParts = k.split(/\s+/);
+      if (kParts[kParts.length - 1] === last) matches.push(v);
+    }
+    if (matches.length === 1) return matches[0];
+  }
+  return empty;
+}
+
+function appendCommentaryStatsToPlayer(player, signalsMap) {
+  const base = Array.isArray(player.stats) ? [...player.stats] : [];
+  const sig = lookupPlayerSignals(signalsMap, player.name);
+  const hasLabel = (name) => base.some((s) => String(s.name || "").toLowerCase() === name.toLowerCase());
+  if (sig.keyPasses > 0 && !hasLabel("Chances created")) base.push({ name: "Chances created", value: String(sig.keyPasses) });
+  if (sig.woodwork > 0 && !hasLabel("Hit woodwork")) base.push({ name: "Hit woodwork", value: String(sig.woodwork) });
+  if (sig.penaltiesWon > 0 && !hasLabel("Penalty won")) base.push({ name: "Penalty won", value: String(sig.penaltiesWon) });
+  if (sig.penaltiesConceded > 0 && !hasLabel("Penalty conceded")) base.push({ name: "Penalty conceded", value: String(sig.penaltiesConceded) });
+  if (sig.boxMisses > 0 && !hasLabel("Close-range misses")) base.push({ name: "Close-range misses", value: String(sig.boxMisses) });
+  if ((sig.subOnMin !== null || sig.subOffMin !== null) && !hasLabel("Minutes")) {
+    const startMin = player.starter ? 0 : (sig.subOnMin ?? 0);
+    const endMin = sig.subOffMin ?? 90;
+    const mins = Math.max(1, Math.min(90, endMin - startMin));
+    base.push({ name: "Minutes", value: `${mins}'` });
+  }
+  return base;
+}
+
+function computePlayerRating(player, side, match, signalsMap = null) {
   if (!match || match.state === "pre") return null;
   const sm = player.statMap || {};
   const appeared = player.starter || player.subbedIn || (sm.appearances || 0) > 0 || (sm.subIns || 0) > 0;
@@ -2648,17 +2814,22 @@ function computePlayerRating(player, side, match) {
     return Math.min(10, Math.max(3, Number(sm.rating.toFixed(1))));
   }
 
+  const sig = lookupPlayerSignals(signalsMap, player.name);
   const abbr = String(player.positionAbbr || "").toUpperCase();
   const posName = String(player.position || "").toLowerCase();
   const isGK = abbr === "G" || abbr === "GK" || posName.includes("goalkeeper");
   const isDef = !isGK && (/^(CD|CB|LB|RB|LWB|RWB|SW|D|DF)/.test(abbr) || posName.includes("defender") || posName.includes("back"));
   const isMid = !isGK && !isDef && (/M/.test(abbr) || posName.includes("midfielder"));
+  const isFwd = !isGK && !isDef && !isMid;
 
   const teamScore = Number(side === "home" ? match.homeScore : match.awayScore) || 0;
   const oppScore = Number(side === "home" ? match.awayScore : match.homeScore) || 0;
   const goalDiff = teamScore - oppScore;
 
-  let score = player.starter ? 6.6 : 6.35;
+  // Honest baseline — quiet players stay near 6.0–6.3, NOT 7.0
+  let score = player.starter ? 6.20 : 6.00;
+  const isBriefSub = !player.starter && sig.subOnMin !== null && sig.subOnMin >= 78;
+  const subFactor = isBriefSub ? 0.45 : (player.starter ? 1.0 : 0.72);
 
   const goals = player.goals || 0;
   const assists = player.assists || 0;
@@ -2670,46 +2841,103 @@ function computePlayerRating(player, side, match) {
   const foulsCommitted = sm.foulsCommitted || 0;
   const offsides = sm.offsides || 0;
 
-  score += goals * (isGK || isDef ? 1.28 : 1.12);
-  score += assists * 0.76;
-  score += Math.max(0, sot - goals) * 0.24;
-  score += Math.min(3, Math.max(0, shots - sot)) * 0.06;
-
-  if (isGK) {
-    score += saves * 0.28;
-    if (conceded === 0 && player.starter) score += 0.56;
-    else if (conceded >= 1) score -= 0.10 + Math.max(0, conceded - 1) * 0.26;
-  } else if (isDef) {
-    if (oppScore === 0 && player.starter) score += 0.42;
-    else if (oppScore >= 2) score -= Math.min(0.85, (oppScore - 1) * 0.20);
-  } else if (isMid) {
-    if (teamScore >= 2 && goalDiff > 0) score += 0.14;
-    if (oppScore >= 3) score -= Math.min(0.45, (oppScore - 2) * 0.12);
+  // Goals with diminishing returns (1 goal is strong, braces/hat-tricks earn elite scores)
+  if (goals > 0) {
+    score += isGK || isDef ? 1.30 : 1.15;
+    if (goals >= 2) score += 0.95;
+    if (goals >= 3) score += (goals - 2) * 0.80;
   }
 
-  score += Math.min(5, foulsWon) * 0.08;
-  score -= Math.min(5, foulsCommitted) * 0.07;
-  score -= Math.min(3, offsides) * 0.05;
+  // Assists with diminishing returns
+  if (assists > 0) {
+    score += 0.88;
+    if (assists >= 2) score += 0.74;
+    if (assists >= 3) score += (assists - 2) * 0.60;
+  }
 
-  if (player.yellowCard) score -= 0.36;
-  if (player.redCard) score -= 1.65;
-  if (player.ownGoals > 0) score -= player.ownGoals * 1.15;
+  // Non-scoring excellence (creators, dangerous runners, woodwork, penalties won)
+  // Subtract actual goal assists so a goal assist isn't double-counted as a separate key pass
+  const nonAssistKeyPasses = Math.max(0, sig.keyPasses - assists);
+  const nonGoalSot = Math.max(0, sot - goals);
+  score += Math.min(1.30, nonAssistKeyPasses * 0.36);
+  score += Math.min(0.85, nonGoalSot * 0.26);
+  score += Math.min(0.60, sig.woodwork * 0.30);
+  score += sig.penaltiesWon * 0.65;
+  score += Math.min(0.45, sig.attackingFoulsWon * 0.13);
+  const otherFoulsWon = Math.max(0, foulsWon - sig.attackingFoulsWon);
+  score += Math.min(0.28, otherFoulsWon * 0.07);
 
-  if (goalDiff >= 3) score += player.starter ? 0.30 : 0.16;
-  else if (goalDiff >= 1) score += player.starter ? 0.18 : 0.10;
-  else if (goalDiff <= -3) score -= 0.30;
-  else if (goalDiff <= -1) score -= 0.14;
+  // Position-specific accountability
+  if (isGK) {
+    score += Math.min(2.20, saves * 0.38);
+    if (conceded === 0 && player.starter) {
+      score += 0.48 + (saves >= 3 ? 0.18 : 0);
+    } else if (conceded >= 1) {
+      score -= (saves >= 4 ? 0 : 0.22) + Math.max(0, conceded - 1) * 0.42;
+    }
+  } else if (isDef) {
+    if (oppScore === 0 && player.starter) {
+      score += 0.45 + (goalDiff > 0 ? 0.15 : 0);
+    } else if (oppScore === 1) {
+      score -= 0.12;
+    } else if (oppScore === 2) {
+      score -= 0.48;
+    } else if (oppScore === 3) {
+      score -= 0.90;
+    } else if (oppScore >= 4) {
+      score -= 1.35;
+    }
+  } else if (isMid) {
+    if (goalDiff >= 2 && player.starter) score += 0.18;
+    if (oppScore >= 3) score -= Math.min(0.75, (oppScore - 2) * 0.32);
+  } else if (isFwd) {
+    const missedShots = Math.max(0, shots - sot);
+    if (missedShots >= 2) {
+      score -= Math.min(0.50, (missedShots - 1) * 0.14);
+    }
+    score -= Math.min(0.72, sig.boxMisses * 0.24);
+    // Quiet / invisible forward who starts most of the match with zero threat
+    if (player.starter && goals === 0 && assists === 0 && sig.keyPasses === 0 && sot === 0 && (sig.subOffMin === null || sig.subOffMin >= 55)) {
+      score -= 0.38;
+    }
+  }
 
-  // Deterministic micro-variance from player ID + involvement so teammates don't show identical flat numbers
+  // Honest mistakes & discipline
+  if (player.yellowCard) score -= 0.38;
+  if (player.redCard) score -= 1.85;
+  if (player.ownGoals > 0) score -= player.ownGoals * 1.25;
+  score -= sig.penaltiesConceded * 1.10;
+  score -= sig.penaltiesMissed * 0.95;
+  score -= sig.handballs * 0.18;
+  score -= Math.min(0.60, foulsCommitted * 0.10) + (foulsCommitted > 3 ? (foulsCommitted - 3) * 0.10 : 0);
+  score -= Math.min(0.40, offsides * 0.12);
+
+  // Early tactical hook (quiet starter pulled off before 58' while not winning)
+  if (player.starter && sig.subOffMin !== null && sig.subOffMin <= 58 && goals === 0 && assists === 0 && sig.keyPasses === 0 && goalDiff <= 0) {
+    score -= 0.28;
+  }
+
+  // Honest team result impact
+  if (goalDiff >= 3) score += 0.32 * subFactor;
+  else if (goalDiff >= 1) score += 0.18 * subFactor;
+  else if (goalDiff === -1) score -= 0.24 * subFactor;
+  else if (goalDiff === -2) score -= 0.48 * subFactor;
+  else if (goalDiff <= -3) score -= 0.78 * subFactor;
+
+  // Brief late cameo cap when uninvolved
+  if (isBriefSub && goals === 0 && assists === 0 && sig.keyPasses === 0 && sot === 0 && saves === 0) {
+    score = Math.min(6.2, Math.max(5.7, score));
+  }
+
+  // Tiny deterministic tie-breaker (±0.04 max) so ratings reflect real play
   const seedStr = `${player.id || player.name}-${player.number || 0}`;
   let hash = 0;
   for (let i = 0; i < seedStr.length; i += 1) {
     hash = ((hash << 5) - hash + seedStr.charCodeAt(i)) | 0;
   }
-  const micro = (((Math.abs(hash) % 5) - 2) * 0.05);
-  score += micro;
+  score += (((Math.abs(hash) % 3) - 1) * 0.04);
 
-  const clamped = Math.min(10.0, Math.max(3.4, score));
+  const clamped = Math.min(9.9, Math.max(3.0, score));
   return Number(clamped.toFixed(1));
 }
 
@@ -2798,11 +3026,11 @@ function inferFormationCounts(outfieldPlayers) {
   return [outfieldPlayers.length];
 }
 
-function buildTacticalPitchTeam(roster, side, match) {
+function buildTacticalPitchTeam(roster, side, match, signalsMap = null) {
   const enriched = roster.players.map((p) => ({
     ...p,
     teamSide: side,
-    rating: computePlayerRating(p, side, match)
+    rating: computePlayerRating(p, side, match, signalsMap)
   }));
   let starters = enriched.filter((p) => p.starter);
   if (!starters.length && enriched.length >= 11) {
@@ -2881,8 +3109,9 @@ function renderLineups(summary, match) {
   const homeRoster = getTeamRoster(summary, homeTeam, "home");
   const awayRoster = getTeamRoster(summary, awayTeam, "away");
 
-  const homeData = buildTacticalPitchTeam(homeRoster, "home", match);
-  const awayData = buildTacticalPitchTeam(awayRoster, "away", match);
+  const signalsMap = extractCommentaryPlayerSignals(summary);
+  const homeData = buildTacticalPitchTeam(homeRoster, "home", match, signalsMap);
+  const awayData = buildTacticalPitchTeam(awayRoster, "away", match, signalsMap);
 
   const hasLineups = homeData.starters.length > 0 || awayData.starters.length > 0;
   if (!hasLineups) {
@@ -3264,18 +3493,21 @@ function openPlayerDetails(button) {
   const teamId = button.dataset.playerTeam;
   const homeRoster = getTeamRoster(summaryData, match.home, "home");
   const awayRoster = getTeamRoster(summaryData, match.away, "away");
+  const signalsMap = extractCommentaryPlayerSignals(summaryData);
   const rosterPlayers = [
     ...homeRoster.players.map((player) => ({
       ...player,
       formation: homeRoster.formation,
-      rating: computePlayerRating(player, "home", match),
+      rating: computePlayerRating(player, "home", match, signalsMap),
+      stats: appendCommentaryStatsToPlayer(player, signalsMap),
       team: match.home.displayName || match.home.name,
       teamId: String(match.home.id || "")
     })),
     ...awayRoster.players.map((player) => ({
       ...player,
       formation: awayRoster.formation,
-      rating: computePlayerRating(player, "away", match),
+      rating: computePlayerRating(player, "away", match, signalsMap),
+      stats: appendCommentaryStatsToPlayer(player, signalsMap),
       team: match.away.displayName || match.away.name,
       teamId: String(match.away.id || "")
     }))
